@@ -126,6 +126,12 @@ const config: Config = {
     colorMode: {
       respectPrefersColorScheme: true,
     },
+    docs: {
+      sidebar: {
+        // opening a topic closes the others, so the topic list stays short
+        autoCollapseCategories: true,
+      },
+    },
     navbar: {
       title: 'Trainer',
       logo: {
