@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "E-commerce orquestado: un coordinador por pedido",
+    "output": "static/diagrams/saga/03-ecommerce-orquestacion.architecture.html",
+    "locale": "es",
+    "quality_profile": "showcase"
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Cliente",
+      "sublabel": "tienda online"
+    },
+    {
+      "id": "pedidos",
+      "type": "backend",
+      "label": "pedidos-service",
+      "sublabel": "orquestado · registra el pedido"
+    },
+    {
+      "id": "orq",
+      "type": "backend",
+      "label": "orquestador de pedidos",
+      "sublabel": "API + máquina de estados",
+      "tag": "decide"
+    },
+    {
+      "id": "inventario",
+      "type": "backend",
+      "label": "inventario-service",
+      "sublabel": "reservar / liberar stock"
+    },
+    {
+      "id": "pagos",
+      "type": "backend",
+      "label": "pagos-service",
+      "sublabel": "cobrar / reembolsar"
+    },
+    {
+      "id": "envios",
+      "type": "backend",
+      "label": "envios-service",
+      "sublabel": "programar envío"
+    }
+  ],
+  "connections": [
+    {
+      "id": "p1",
+      "from": "cliente",
+      "to": "orq",
+      "label": "1 · POST /pedidos",
+      "variant": "emphasis"
+    },
+    {
+      "id": "p2",
+      "from": "orq",
+      "to": "pedidos",
+      "label": "2 · CrearPedido (PENDIENTE)",
+      "variant": "emphasis"
+    },
+    {
+      "id": "p3",
+      "from": "orq",
+      "to": "inventario",
+      "label": "3 · ReservarStock",
+      "variant": "emphasis"
+    },
+    {
+      "id": "p4",
+      "from": "orq",
+      "to": "pagos",
+      "label": "4 · Cobrar",
+      "variant": "emphasis"
+    },
+    {
+      "id": "p5",
+      "from": "orq",
+      "to": "envios",
+      "label": "5 · ProgramarEnvio",
+      "variant": "emphasis"
+    },
+    {
+      "id": "p6",
+      "from": "orq",
+      "to": "pedidos",
+      "label": "6 · Confirmar / Cancelar",
+      "variant": "security"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Mismo patrón",
+      "items": [
+        "El orquestador es la entrada; los cuatro servicios solo ejecutan comandos"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Si 4 falla",
+      "items": [
+        "El orquestador envía LiberarStock (C3) y cancela el pedido"
+      ]
+    }
+  ]
+}

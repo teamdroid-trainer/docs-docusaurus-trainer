@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Objeto virtual: dos transferencias sobre la misma cuenta, una a la vez",
+    "output": "static/diagrams/saga/06-restate-objeto-virtual.sequence.html",
+    "locale": "es", "quality_profile": "showcase",
+    "legend": { "entries": { "security": { "label": "rechazo → compensación" } } }
+  },
+  "participants": [
+    { "id": "s1", "type": "backend", "label": "Saga T-001", "sublabel": "80 desde 001" },
+    { "id": "obj", "type": "backend", "label": "Cuenta 001", "sublabel": "objeto virtual · saldo 100" },
+    { "id": "s2", "type": "backend", "label": "Saga T-002", "sublabel": "50 desde 001" }
+  ],
+  "segments": [
+    { "from": 150, "to": 250, "label": "Llegan a la vez" },
+    { "from": 256, "to": 370, "label": "Se atienden en orden" }
+  ],
+  "messages": [
+    { "id": "m1", "from": "s1", "to": "obj", "y": 160, "label": "1 · reservar 80", "variant": "emphasis" },
+    { "id": "m2", "from": "s2", "to": "obj", "y": 188, "label": "2 · reservar 50", "variant": "emphasis", "note": "en cola: misma clave 001" },
+    { "id": "m3", "from": "obj", "to": "s1", "y": 266, "label": "3 · OK · disponible 20", "variant": "return" },
+    { "id": "m4", "from": "obj", "to": "s2", "y": 294, "label": "4 · saldo insuficiente", "variant": "security", "note": "TerminalException: T-002 compensa y termina FALLIDA" }
+  ],
+  "activations": [
+    { "participant": "obj", "from": 160, "to": 300, "type": "backend" }
+  ],
+  "cards": [
+    { "dot": "violet", "title": "Una a la vez por clave", "items": ["Sin el objeto virtual, las dos reservas podrían leer saldo 100 y pasar ambas"] }
+  ]
+}

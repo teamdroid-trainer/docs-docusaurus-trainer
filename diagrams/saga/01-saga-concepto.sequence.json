@@ -1,0 +1,207 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Saga: cada paso confirma solo y un fallo se compensa",
+    "output": "static/diagrams/saga/01-saga-concepto.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "security": {
+          "label": "fallo / compensación"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "saga",
+      "type": "backend",
+      "label": "Saga",
+      "sublabel": "coreografía u orquestación"
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "cuentas-service",
+      "sublabel": "BD propia"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "transferencias-service",
+      "sublabel": "BD propia"
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": "red interbancaria simulada"
+    },
+    {
+      "id": "otra",
+      "type": "external",
+      "label": "Otra operación",
+      "sublabel": "consulta la cuenta 001"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 272,
+      "label": "Cada paso confirma de inmediato"
+    },
+    {
+      "from": 278,
+      "to": 456,
+      "label": "Un paso falla: se compensa"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "saga",
+      "to": "cuentas",
+      "y": 160,
+      "label": "1 · T1 reservarFondos",
+      "variant": "emphasis",
+      "note": "COMMIT local, sin bloqueos"
+    },
+    {
+      "id": "m2",
+      "from": "cuentas",
+      "to": "saga",
+      "y": 204,
+      "label": "2 · OK",
+      "variant": "return"
+    },
+    {
+      "id": "m3",
+      "from": "otra",
+      "to": "cuentas",
+      "y": 232,
+      "label": "3 · consultar saldo",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m4",
+      "from": "cuentas",
+      "to": "otra",
+      "y": 260,
+      "label": "4 · responde al instante",
+      "variant": "return"
+    },
+    {
+      "id": "m5",
+      "from": "saga",
+      "to": "transf",
+      "y": 288,
+      "label": "5 · T2 acreditar",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m6",
+      "from": "transf",
+      "to": "red",
+      "y": 316,
+      "label": "6 · POST /creditos",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m7",
+      "from": "red",
+      "to": "transf",
+      "y": 344,
+      "label": "7 · 422 cuenta inexistente",
+      "variant": "security"
+    },
+    {
+      "id": "m8",
+      "from": "transf",
+      "to": "saga",
+      "y": 372,
+      "label": "8 · rechazo",
+      "variant": "security"
+    },
+    {
+      "id": "m9",
+      "from": "saga",
+      "to": "cuentas",
+      "y": 400,
+      "label": "9 · C1 liberarReserva",
+      "variant": "security",
+      "note": "otra transacción local"
+    },
+    {
+      "id": "m10",
+      "from": "cuentas",
+      "to": "saga",
+      "y": 444,
+      "label": "10 · OK · COMPENSADA",
+      "variant": "return"
+    }
+  ],
+  "activations": [
+    {
+      "participant": "saga",
+      "from": 160,
+      "to": 450,
+      "type": "backend"
+    },
+    {
+      "participant": "cuentas",
+      "from": 160,
+      "to": 210,
+      "type": "backend"
+    },
+    {
+      "participant": "cuentas",
+      "from": 232,
+      "to": 266,
+      "type": "backend"
+    },
+    {
+      "participant": "transf",
+      "from": 288,
+      "to": 378,
+      "type": "backend"
+    },
+    {
+      "participant": "red",
+      "from": 316,
+      "to": 350,
+      "type": "external"
+    },
+    {
+      "participant": "cuentas",
+      "from": 400,
+      "to": 450,
+      "type": "backend"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Beneficio",
+      "items": [
+        "Nadie espera a nadie: tras el paso 2 la cuenta queda libre",
+        "Funciona con Kafka, Redis y una BD por servicio"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Si un paso falla",
+      "items": [
+        "Se deshace lo confirmado con compensaciones, del último al primero"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Precio",
+      "items": [
+        "Consistencia eventual: entre 1 y 10 la reserva es visible"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,146 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "Estados de la saga de transferencia",
+    "output": "static/diagrams/saga/01-estados-saga.lifecycle.html",
+    "locale": "es",
+    "quality_profile": "showcase"
+  },
+  "mainPath": [
+    "iniciada",
+    "fondos_reservados",
+    "acreditada",
+    "completada"
+  ],
+  "states": [
+    {
+      "id": "iniciada",
+      "type": "start",
+      "label": "INICIADA",
+      "sublabel": "transferenciaId creado",
+      "step": "01"
+    },
+    {
+      "id": "fondos_reservados",
+      "type": "active",
+      "label": "FONDOS_RESERVADOS",
+      "sublabel": "T1 reservarFondos",
+      "step": "02"
+    },
+    {
+      "id": "acreditada",
+      "type": "active",
+      "label": "ACREDITADA",
+      "sublabel": "T2 acreditar (red-pagos)",
+      "step": "03"
+    },
+    {
+      "id": "completada",
+      "type": "success",
+      "label": "COMPLETADA",
+      "sublabel": "T3 confirmarDebito",
+      "tag": "final",
+      "step": "04"
+    },
+    {
+      "id": "compensando",
+      "type": "waiting",
+      "label": "COMPENSANDO",
+      "sublabel": "deshace en orden inverso"
+    },
+    {
+      "id": "compensada",
+      "type": "success",
+      "label": "COMPENSADA",
+      "sublabel": "saldo origen intacto",
+      "tag": "final"
+    },
+    {
+      "id": "fallida",
+      "type": "failure",
+      "label": "FALLIDA",
+      "sublabel": "rechazada o sin compensar",
+      "tag": "final"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "t1",
+      "from": "iniciada",
+      "to": "fondos_reservados",
+      "label": "1 · fondos reservados"
+    },
+    {
+      "id": "t2",
+      "from": "fondos_reservados",
+      "to": "acreditada",
+      "label": "2 · destino acreditado"
+    },
+    {
+      "id": "t3",
+      "from": "acreditada",
+      "to": "completada",
+      "label": "3 · débito confirmado"
+    },
+    {
+      "id": "t-insuficiente",
+      "from": "iniciada",
+      "to": "fallida",
+      "label": "saldo insuficiente",
+      "variant": "security"
+    },
+    {
+      "id": "t-rechazo",
+      "from": "fondos_reservados",
+      "to": "compensando",
+      "label": "red-pagos rechaza",
+      "variant": "security"
+    },
+    {
+      "id": "t-cfalla",
+      "from": "compensando",
+      "to": "fallida",
+      "label": "compensación falla",
+      "variant": "security"
+    },
+    {
+      "id": "t-debito",
+      "from": "acreditada",
+      "to": "compensando",
+      "label": "débito no confirmable",
+      "variant": "security"
+    },
+    {
+      "id": "t-c1",
+      "from": "compensando",
+      "to": "compensada",
+      "label": "C2 · C1 en orden inverso",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Camino feliz",
+      "items": [
+        "T1 → T2 → T3, cada uno en la base de datos de su servicio"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Compensación",
+      "items": [
+        "Solo se deshacen los pasos ya confirmados, del último al primero",
+        "Falla T2: solo C1 · falla T3: C2 y luego C1"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "FALLIDA",
+      "items": [
+        "Termina sin dinero en juego o necesita revisión manual"
+      ]
+    }
+  ]
+}

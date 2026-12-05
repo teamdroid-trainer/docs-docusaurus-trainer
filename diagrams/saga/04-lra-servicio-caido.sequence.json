@@ -1,0 +1,143 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "cuentas-service caído: LRA rechaza, Kafka espera",
+    "output": "static/diagrams/saga/04-lra-servicio-caido.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "security": {
+          "label": "fallo"
+        },
+        "dashed": {
+          "label": "mensaje asíncrono"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Cliente",
+      "sublabel": "canal digital"
+    },
+    {
+      "id": "entrada",
+      "type": "backend",
+      "label": "Punto de entrada",
+      "sublabel": "LRA o orquestador"
+    },
+    {
+      "id": "kafka",
+      "type": "messagebus",
+      "label": "Kafka",
+      "sublabel": "cuentas.comandos"
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "cuentas-service",
+      "sublabel": "caído unos minutos"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 249,
+      "label": "Con LRA (HTTP)"
+    },
+    {
+      "from": 291,
+      "to": 451,
+      "label": "Con Kafka (orquestador propio)"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "cliente",
+      "to": "entrada",
+      "y": 160,
+      "label": "1 · POST /transferencias",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m2",
+      "from": "entrada",
+      "to": "cuentas",
+      "y": 188,
+      "label": "2 · PUT /reservas",
+      "variant": "security",
+      "note": "conexión rechazada: el servicio no está"
+    },
+    {
+      "id": "m3",
+      "from": "entrada",
+      "to": "cliente",
+      "y": 243,
+      "label": "3 · error: transferencia cancelada",
+      "variant": "security"
+    },
+    {
+      "id": "m4",
+      "from": "cliente",
+      "to": "entrada",
+      "y": 301,
+      "label": "4 · POST /transferencias",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m5",
+      "from": "entrada",
+      "to": "cliente",
+      "y": 329,
+      "label": "5 · 202 Accepted",
+      "variant": "return"
+    },
+    {
+      "id": "m6",
+      "from": "entrada",
+      "to": "kafka",
+      "y": 357,
+      "label": "6 · ReservarFondos",
+      "variant": "dashed",
+      "note": "el comando espera en el tópico"
+    },
+    {
+      "id": "m7",
+      "from": "kafka",
+      "to": "cuentas",
+      "y": 401,
+      "label": "7 · ReservarFondos (al volver)",
+      "variant": "dashed"
+    },
+    {
+      "id": "m8",
+      "from": "cuentas",
+      "to": "kafka",
+      "y": 429,
+      "label": "8 · FondosReservados",
+      "variant": "dashed",
+      "note": "la saga sigue, solo más tarde"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "LRA",
+      "items": [
+        "Una caída momentánea convierte la transferencia en un rechazo"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Kafka",
+      "items": [
+        "Una caída momentánea solo retrasa la transferencia"
+      ]
+    }
+  ]
+}

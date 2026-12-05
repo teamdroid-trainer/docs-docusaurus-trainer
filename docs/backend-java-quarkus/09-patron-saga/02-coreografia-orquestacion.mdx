@@ -1,0 +1,528 @@
+---
+id: saga-coreografia-orquestacion
+title: "2. Coreografía y orquestación"
+sidebar_label: "2. Coreografía y orquestación"
+description: "Las dos formas de coordinar una saga con microservicios, Kafka y Redis: coreografía por eventos y orquestador propio con máquina de estados. Contraste con una saga de e-commerce."
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Coreografía y orquestación
+
+Hay dos formas de decidir **cuál es el siguiente paso** de una saga:
+
+- **Coreografía**: no hay jefe. Cada servicio escucha eventos y sabe a cuál reaccionar.
+- **Orquestación**: un componente central envía comandos y decide según las respuestas.
+
+En los diagramas, sigue los números de las flechas: indican el orden de ejecución.
+
+## Los actores
+
+| Actor | Qué hace en la saga | Cómo se comunica |
+|---|---|---|
+| `transferencias-service` | Acredita el destino a través de `red-pagos`; en coreografía además es la entrada (`POST /transferencias`) | REST hacia `red-pagos`; mensajes por Kafka |
+| `orquestador-service` | Solo en orquestación: es la entrada y decide cada paso | REST hacia el cliente; comandos por Kafka; estado en Redis |
+| `cuentas-service` | Reserva, confirma o libera el saldo de la cuenta origen | Eventos por Kafka |
+| `red-pagos` | Simula la red interbancaria que llega a la entidad de la cuenta destino | Solo REST: `POST /creditos` |
+| Kafka | Transporta los eventos en los tópicos `transferencias.eventos` y `cuentas.eventos` | — |
+
+`red-pagos` es un sistema **externo**: no conoce la saga ni Kafka. Para
+provocar fallos en clase sin tocar código, responde según la cuenta destino:
+
+| Cuenta destino | Respuesta de `red-pagos` | Qué demuestra |
+|---|---|---|
+| Cualquier otra | `201 Created` con `referenciaRed` | Camino feliz |
+| `FALLA-…` | `422 cuenta inexistente` | Compensación C1 |
+| `LENTA-…` | No responde antes del timeout | Timeouts y reintentos |
+
+## ¿Por qué reservar y después acreditar?
+
+El orden de los pasos sale de una pregunta: **¿qué es fácil de deshacer?**
+
+| Si el orden fuera… | Y `red-pagos` rechaza… | Problema |
+|---|---|---|
+| Acreditar → debitar | El dinero ya salió hacia otra entidad | Recuperarlo exige un reverso en la red, lento y no garantizado |
+| Debitar → acreditar | El cliente ya perdió el saldo | Hay que devolverlo y el cliente vio un débito que no debía |
+| **Reservar → acreditar → confirmar** | Solo hay que liberar la reserva | Es local, inmediato y el cliente nunca perdió su dinero |
+
+La **reserva** aparta el monto (nadie más lo puede gastar) sin sacarlo de la
+cuenta. Por eso el paso arriesgado, el que depende de un tercero, va en
+medio: si falla, deshacer lo anterior es barato. `confirmarDebito` va al
+final porque ya no puede fallar por saldo: el dinero está apartado.
+
+## ¿Por qué asíncrono?
+
+Los servicios se avisan con **eventos en Kafka** en lugar de llamarse por
+REST:
+
+- **Un servicio caído no rompe la saga**: si `cuentas-service` se reinicia, el evento espera en el tópico y se procesa al volver.
+- **Nadie espera a nadie**: `transferencias-service` responde `202 Accepted` al cliente de inmediato; la saga sigue en segundo plano.
+- **Desacoplamiento**: quien publica no sabe quién escucha; se puede agregar un servicio de notificaciones sin tocar los demás.
+- **Orden por transferencia**: con la clave `transferenciaId`, todos los eventos de una transferencia van a la misma partición y llegan en orden.
+
+La excepción es `red-pagos`: es un tercero con su propia API REST. Esa llamada
+síncrona queda **encapsulada dentro del paso `acreditar`**, con timeout y
+reintentos; su resultado se convierte en un evento.
+
+## Coreografía: los servicios se escuchan
+
+<ArchifyDiagram id="saga/03-coreografia-transferencia.architecture" minHeight={640} />
+
+Cada caja naranja es un **evento**: su nombre, el tópico donde se publica y lo
+que viaja en el payload.
+
+| # | Quién | Hace |
+|---|---|---|
+| 1 | Cliente | `POST /transferencias` |
+| 2 | `transferencias-service` | Publica `TransferenciaSolicitada` en `transferencias.eventos` |
+| 3-4 | `cuentas-service` | Reserva fondos y publica `FondosReservados` en `cuentas.eventos` |
+| 5-6 | `transferencias-service` | Envía el crédito a `red-pagos` (`POST /creditos`) |
+| 7 | `transferencias-service` | Publica `TransferenciaAcreditada` en `transferencias.eventos` |
+| 8-9 | `cuentas-service` | Confirma el débito y publica `DebitoConfirmado` en `cuentas.eventos` |
+| 10 | `transferencias-service` | Marca la transferencia `COMPLETADA` |
+
+### Los tópicos y sus eventos
+
+| Tópico | Lo publica | Lo consume | Eventos |
+|---|---|---|---|
+| `transferencias.eventos` | `transferencias-service` | `cuentas-service` | `TransferenciaSolicitada`, `TransferenciaAcreditada`, `AcreditacionRechazada` |
+| `cuentas.eventos` | `cuentas-service` | `transferencias-service` | `FondosReservados`, `DebitoConfirmado`, `ReservaLiberada` |
+
+Ambos usan como **clave** el `transferenciaId`. Todo evento lleva un
+`mensajeId` único para detectar duplicados.
+
+<Tabs>
+<TabItem value="solicitada" label="TransferenciaSolicitada">
+
+```json title="transferencias.eventos · clave 7f3c9a1e"
+{
+  "tipo": "TransferenciaSolicitada",
+  "mensajeId": "b1e0…",
+  "transferenciaId": "7f3c9a1e",
+  "cuentaOrigen": "001-0001",
+  "cuentaDestino": "FALLA-9999",
+  "monto": 100.00
+}
+```
+
+</TabItem>
+<TabItem value="reservados" label="FondosReservados">
+
+```json title="cuentas.eventos · clave 7f3c9a1e"
+{
+  "tipo": "FondosReservados",
+  "mensajeId": "c27d…",
+  "transferenciaId": "7f3c9a1e",
+  "cuentaOrigen": "001-0001",
+  "monto": 100.00
+}
+```
+
+</TabItem>
+<TabItem value="acreditada" label="TransferenciaAcreditada">
+
+```json title="transferencias.eventos · clave 7f3c9a1e"
+{
+  "tipo": "TransferenciaAcreditada",
+  "mensajeId": "d93a…",
+  "transferenciaId": "7f3c9a1e",
+  "referenciaRed": "RP-20261207-000123"
+}
+```
+
+</TabItem>
+<TabItem value="rechazada" label="AcreditacionRechazada">
+
+```json title="transferencias.eventos · clave 7f3c9a1e"
+{
+  "tipo": "AcreditacionRechazada",
+  "mensajeId": "e48f…",
+  "transferenciaId": "7f3c9a1e",
+  "motivo": "CUENTA_INEXISTENTE"
+}
+```
+
+</TabItem>
+</Tabs>
+
+### Cuando `red-pagos` rechaza el crédito
+
+<ArchifyDiagram id="saga/03-coreografia-compensacion.sequence" minHeight={640} />
+
+`red-pagos` responde `422` (paso 6). `transferencias-service` convierte ese
+rechazo en el evento `AcreditacionRechazada` y lo publica en
+`transferencias.eventos` (paso 7). `cuentas-service` lo consume y libera la
+reserva por su cuenta (pasos 8-9).
+
+<Tabs>
+<TabItem value="transferencias" label="transferencias-service: acreditar">
+
+```java title="transferencias-service · infraestructura/adaptador/entrada/kafka/EventosCuentaConsumer.java"
+@ApplicationScoped
+public class EventosCuentaConsumer {
+
+    @Inject AcreditarUseCase acreditar;
+    @Inject MarcarEstadoUseCase marcarEstado;
+
+    @Incoming("cuentas-eventos")            // canal ligado al tópico cuentas.eventos
+    @Blocking
+    public void alRecibir(EventoCuenta evento) {
+        switch (evento) {
+            case FondosReservados e -> acreditar.ejecutar(e.transferenciaId());   // pasos 5-7
+            case DebitoConfirmado e -> marcarEstado.completada(e.transferenciaId()); // paso 10
+            case ReservaLiberada e  -> marcarEstado.compensada(e.transferenciaId());
+        }
+    }
+}
+```
+
+```java title="transferencias-service · aplicacion/servicio/AcreditarService.java"
+@ApplicationScoped
+public class AcreditarService implements AcreditarUseCase {
+
+    @Inject @RestClient RedPagosClient redPagos;
+    @Inject TransferenciaRepository transferencias;
+    @Inject OutboxRepository outbox;          // publica en transferencias.eventos
+
+    @Override
+    @Transactional
+    public void ejecutar(String transferenciaId) {
+        Transferencia t = transferencias.buscar(transferenciaId);
+        try {
+            ComprobanteRed c = redPagos.acreditar(                         // 5 · POST /creditos
+                    new SolicitudCredito(t.id(), t.cuentaDestino(), t.monto()));
+            t.acreditada(c.referenciaRed());
+            outbox.agregar(new TransferenciaAcreditada(t.id(), c.referenciaRed()));  // 7
+        } catch (CuentaInexistenteException e) {
+            t.rechazada();
+            outbox.agregar(new AcreditacionRechazada(t.id(), "CUENTA_INEXISTENTE"));  // compensación
+        }
+        transferencias.guardar(t);
+    }
+}
+```
+
+```java title="transferencias-service · infraestructura/adaptador/salida/redpagos/RedPagosClient.java"
+@RegisterRestClient(configKey = "red-pagos")
+@Path("/creditos")
+public interface RedPagosClient {
+
+    @POST
+    @Timeout(3000)                         // LENTA-…: corta la espera
+    @Retry(maxRetries = 2, abortOn = CuentaInexistenteException.class)
+    ComprobanteRed acreditar(SolicitudCredito solicitud);   // 422 → CuentaInexistenteException
+}
+```
+
+</TabItem>
+<TabItem value="cuentas" label="cuentas-service: reaccionar">
+
+```java title="cuentas-service · infraestructura/adaptador/entrada/kafka/EventosTransferenciaConsumer.java"
+@ApplicationScoped
+public class EventosTransferenciaConsumer {
+
+    @Inject EventBus bus;
+
+    @Incoming("transferencias-eventos")     // canal ligado al tópico transferencias.eventos
+    public Uni<Void> alRecibir(EventoTransferencia evento) {
+        return switch (evento) {
+            case TransferenciaSolicitada e  -> enviar("cuentas.reservar-fondos",     // paso 3
+                    new ReservarFondos(e.transferenciaId(), e.cuentaOrigen(), e.monto()));
+            case TransferenciaAcreditada e  -> enviar("cuentas.confirmar-debito",    // paso 8
+                    new ConfirmarDebito(e.transferenciaId()));
+            case AcreditacionRechazada e    -> enviar("cuentas.liberar-reserva",     // C1
+                    new LiberarReserva(e.transferenciaId()));
+        };
+    }
+
+    private Uni<Void> enviar(String direccion, Object comando) {
+        return bus.request(direccion, comando).replaceWithVoid();
+    }
+}
+```
+
+</TabItem>
+<TabItem value="config" label="Tópicos en application.properties">
+
+```properties title="cuentas-service · application.properties"
+# Consume transferencias.eventos
+mp.messaging.incoming.transferencias-eventos.connector=smallrye-kafka
+mp.messaging.incoming.transferencias-eventos.topic=transferencias.eventos
+mp.messaging.incoming.transferencias-eventos.group.id=cuentas-service
+# Publica en cuentas.eventos (desde el relevo outbox)
+mp.messaging.outgoing.cuentas-eventos.connector=smallrye-kafka
+mp.messaging.outgoing.cuentas-eventos.topic=cuentas.eventos
+```
+
+```properties title="transferencias-service · application.properties"
+# Consume cuentas.eventos
+mp.messaging.incoming.cuentas-eventos.connector=smallrye-kafka
+mp.messaging.incoming.cuentas-eventos.topic=cuentas.eventos
+mp.messaging.incoming.cuentas-eventos.group.id=transferencias-service
+# Publica en transferencias.eventos (desde el relevo outbox)
+mp.messaging.outgoing.transferencias-eventos.connector=smallrye-kafka
+mp.messaging.outgoing.transferencias-eventos.topic=transferencias.eventos
+# Sistema externo
+quarkus.rest-client.red-pagos.url=http://localhost:8090
+```
+
+</TabItem>
+</Tabs>
+
+:::note Canal frente a tópico
+En SmallRye Reactive Messaging, `@Incoming("cuentas-eventos")` nombra un
+**canal**; la propiedad `…topic=cuentas.eventos` lo liga al **tópico** real
+de Kafka. Usamos guion en el canal y punto en el tópico para distinguirlos.
+:::
+
+:::warning El costo oculto de la coreografía
+El flujo **no está escrito en ningún sitio**: está repartido entre los
+`switch` de cada servicio. Con 2 servicios se lee bien; con 6 servicios y 15
+eventos, nadie sabe de memoria qué pasa si falla el paso 4.
+:::
+
+## Orquestación: un orquestador decide
+
+<ArchifyDiagram id="saga/03-orquestacion-transferencia.architecture" minHeight={600} />
+
+En esta variante **`orquestador-service` es el punto de entrada**: expone
+`POST /transferencias` y `GET /transferencias/{id}`. `cuentas-service` y
+`transferencias-service` pasan a ser **servicios orquestados**: no reciben al
+cliente ni escuchan eventos de otros, solo ejecutan los comandos que les
+llegan y responden.
+
+| Servicio | Rol | Recibe | Responde en |
+|---|---|---|---|
+| `orquestador-service` | Entrada y coordinación | `POST /transferencias` del cliente | — |
+| `cuentas-service` | Orquestado | `ReservarFondos`, `ConfirmarDebito`, `LiberarReserva` en `cuentas.comandos` | `saga.respuestas` |
+| `transferencias-service` | Orquestado | `Acreditar`, `RevertirAcreditacion` en `transferencias.comandos` | `saga.respuestas` |
+
+Los pasos son **secuenciales**: el orquestador no envía un comando hasta
+recibir la respuesta del anterior. Cada flecha numerada dice qué acción
+ejecuta el servicio (`4 · ReservarFondos`) o qué responde
+(`5 · FondosReservados`). Las flechas "publica comando" y "entrega respuesta"
+son el tramo por Kafka que recorren todos esos mensajes; Redis se actualiza
+tras cada respuesta (`2 · 6 · 10 · 13`).
+
+| Paso | De → a | Mensaje | Tópico |
+|---|---|---|---|
+| 1 | Cliente → orquestador | `POST /transferencias` | — |
+| 2 | Orquestador → Redis | Estado `INICIADA` | — |
+| 3 | Orquestador → cliente | `202 Accepted` | — |
+| 4 | Orquestador → `cuentas-service` | `ReservarFondos` | `cuentas.comandos` |
+| 5 | `cuentas-service` → orquestador | `FondosReservados` | `saga.respuestas` |
+| 6 | Orquestador → Redis | Estado `FONDOS_RESERVADOS` | — |
+| 7 | Orquestador → `transferencias-service` | `Acreditar` | `transferencias.comandos` |
+| 8 | `transferencias-service` → `red-pagos` | `POST /creditos` (REST síncrono) | — |
+| 9 | `transferencias-service` → orquestador | `Acreditada` | `saga.respuestas` |
+| 10 | Orquestador → Redis | Estado `ACREDITADA` | — |
+| 11 | Orquestador → `cuentas-service` | `ConfirmarDebito` | `cuentas.comandos` |
+| 12 | `cuentas-service` → orquestador | `DebitoConfirmado` | `saga.respuestas` |
+| 13 | Orquestador → Redis | Estado `COMPLETADA` | — |
+
+Cada respuesta llega al orquestador, que guarda el nuevo estado y decide el
+siguiente comando o, si la respuesta es un rechazo, la compensación.
+
+### Cuando `red-pagos` rechaza el crédito
+
+<ArchifyDiagram id="saga/03-orquestacion-compensacion.sequence" minHeight={680} />
+
+El cliente habla solo con el orquestador: recibe `202 Accepted` (paso 3) y
+consulta el resultado después. El rechazo de `red-pagos` es el mismo que en la
+coreografía (pasos 8-9), pero `transferencias-service` no publica un evento
+para todos: **responde al orquestador** (paso 10), y es el orquestador quien
+decide enviar `LiberarReserva` (paso 12).
+
+<Tabs>
+<TabItem value="api" label="API de entrada">
+
+```java title="orquestador-service · infraestructura/adaptador/entrada/rest/TransferenciasResource.java"
+@Path("/transferencias")
+public class TransferenciasResource {
+
+    @Inject IniciarTransferenciaUseCase iniciar;
+    @Inject ConsultarTransferenciaUseCase consultar;
+
+    @POST
+    public Response crear(SolicitudTransferencia solicitud) {
+        SagaTransferencia saga = iniciar.ejecutar(solicitud);   // 2 · INICIADA + 4 · ReservarFondos
+        return Response.accepted(new TransferenciaCreada(saga.id(), saga.estado())).build(); // 3 · 202
+    }
+
+    @GET
+    @Path("/{id}")
+    public EstadoTransferencia estado(@PathParam("id") String id) {
+        return consultar.ejecutar(id);                          // lee el estado en Redis
+    }
+}
+```
+
+```java title="orquestador-service · aplicacion/servicio/IniciarTransferenciaService.java"
+@ApplicationScoped
+public class IniciarTransferenciaService implements IniciarTransferenciaUseCase {
+
+    @Inject EstadoSagaRepository estados;
+    @Inject EnviadorComandos comandos;
+
+    @Override
+    public SagaTransferencia ejecutar(SolicitudTransferencia s) {
+        SagaTransferencia saga = SagaTransferencia.nueva(s);    // estado INICIADA
+        estados.guardar(saga);                                  // 1º el estado...
+        comandos.enviar(new ReservarFondos(saga.id(), s.cuentaOrigen(), s.monto())); // ...2º el comando
+        return saga;
+    }
+}
+```
+
+</TabItem>
+<TabItem value="orquestador" label="Orquestador">
+
+```java title="orquestador-service · aplicacion/servicio/OrquestadorTransferencia.java"
+@ApplicationScoped
+public class OrquestadorTransferencia {
+
+    private final EstadoSagaRepository estados;   // puerto de salida: Redis
+    private final EnviadorComandos comandos;      // puerto de salida: Kafka
+
+    OrquestadorTransferencia(EstadoSagaRepository estados, EnviadorComandos comandos) {
+        this.estados = estados;
+        this.comandos = comandos;
+    }
+
+    public void alRecibir(RespuestaPaso respuesta) {
+        SagaTransferencia saga = estados.buscar(respuesta.transferenciaId());
+
+        switch (saga.estado()) {
+            case INICIADA -> {
+                if (respuesta.exitosa()) avanzar(saga, FONDOS_RESERVADOS, new Acreditar(saga.id()));
+                else terminar(saga, FALLIDA);                                // nada que compensar
+            }
+            case FONDOS_RESERVADOS -> {
+                if (respuesta.exitosa()) avanzar(saga, ACREDITADA, new ConfirmarDebito(saga.id()));
+                else avanzar(saga, COMPENSANDO, new LiberarReserva(saga.id()));   // C1
+            }
+            case ACREDITADA -> {
+                if (respuesta.exitosa()) terminar(saga, COMPLETADA);
+                else avanzar(saga, COMPENSANDO, new RevertirAcreditacion(saga.id())); // C2, luego C1
+            }
+            case COMPENSANDO -> siguienteCompensacion(saga, respuesta);
+            default -> { /* COMPLETADA, COMPENSADA, FALLIDA: respuesta duplicada, se ignora */ }
+        }
+    }
+
+    private void avanzar(SagaTransferencia saga, EstadoSaga nuevo, Comando siguiente) {
+        estados.guardar(saga.con(nuevo));   // 1º el estado...
+        comandos.enviar(siguiente);         // ...2º el comando
+    }
+
+    // terminar(...) y siguienteCompensacion(...) se construyen en el día 5.
+}
+```
+
+</TabItem>
+<TabItem value="redis" label="Estado en Redis">
+
+```java title="orquestador-service · infraestructura/adaptador/salida/redis/EstadoSagaRedis.java"
+@ApplicationScoped
+public class EstadoSagaRedis implements EstadoSagaRepository {
+
+    private final ValueCommands<String, SagaTransferencia> valores;
+    private final KeyCommands<String> claves;
+
+    EstadoSagaRedis(RedisDataSource redis) {
+        this.valores = redis.value(SagaTransferencia.class);
+        this.claves = redis.key();
+    }
+
+    @Override
+    public void guardar(SagaTransferencia saga) {
+        valores.set("saga:" + saga.id(), saga);
+    }
+
+    @Override
+    public SagaTransferencia buscar(String transferenciaId) {
+        return valores.get("saga:" + transferenciaId);
+    }
+
+    /**
+     * Al reiniciar, el orquestador retoma las sagas que no terminaron.
+     * KEYS basta en el laboratorio; en producción usa SCAN o un SET de pendientes.
+     */
+    @Override
+    public List<String> pendientes() {
+        return claves.keys("saga:*");
+    }
+}
+```
+
+</TabItem>
+<TabItem value="config" label="Configuración">
+
+```properties title="orquestador-service · application.properties"
+quarkus.redis.hosts=redis://localhost:6379
+
+mp.messaging.incoming.saga-respuestas.connector=smallrye-kafka
+mp.messaging.incoming.saga-respuestas.topic=saga.respuestas
+mp.messaging.outgoing.cuentas-comandos.connector=smallrye-kafka
+mp.messaging.outgoing.cuentas-comandos.topic=cuentas.comandos
+mp.messaging.outgoing.transferencias-comandos.connector=smallrye-kafka
+mp.messaging.outgoing.transferencias-comandos.topic=transferencias.comandos
+
+# Si un paso no responde en este tiempo, se compensa (día 5)
+saga.timeout-paso=30s
+```
+
+</TabItem>
+</Tabs>
+
+:::tip Regla de oro del orquestador
+**Primero guarda el estado, después envía el comando.** Si el proceso muere
+entre ambos, al reiniciar lee Redis y reenvía el comando; como los servicios
+son idempotentes, repetirlo no hace daño.
+:::
+
+## Frente a frente
+
+| | Coreografía | Orquestador propio |
+|---|---|---|
+| Punto de entrada | `transferencias-service` | `orquestador-service` |
+| Dónde está el flujo | Repartido entre servicios | En un solo lugar |
+| Acoplamiento | Cada servicio conoce eventos de otros | Los servicios solo conocen sus comandos |
+| Componentes extra | Ninguno | Orquestador + Redis |
+| Visibilidad del estado | Hay que reconstruirla de eventos | `GET` al estado en Redis |
+| Añadir un paso | Tocar varios servicios | Tocar el orquestador |
+| Encaja cuando | Pocos pasos, equipos autónomos | Flujo con reglas, compensaciones y timeouts |
+
+## Otro mundo: pagos en e-commerce
+
+El mismo patrón en una tienda online: reservar stock, cobrar y programar el
+envío.
+
+<Tabs>
+<TabItem value="coreo" label="Coreografía">
+
+<ArchifyDiagram id="saga/03-ecommerce-coreografia.architecture" minHeight={600} />
+
+</TabItem>
+<TabItem value="orq" label="Orquestación">
+
+<ArchifyDiagram id="saga/03-ecommerce-orquestacion.architecture" minHeight={560} />
+
+</TabItem>
+</Tabs>
+
+| | Transferencia | E-commerce |
+|---|---|---|
+| Pasos | `reservarFondos` → `acreditar` → `confirmarDebito` | `reservarStock` → `cobrar` → `programarEnvio` |
+| Paso que suele fallar | `acreditar` (`red-pagos` rechaza la cuenta destino) | `cobrar` (la pasarela rechaza la tarjeta) |
+| Compensaciones | `liberarReserva`, `revertirAcreditacion` | `liberarStock`, `reembolsar` |
+| Paso sin vuelta atrás | `confirmarDebito` | El envío: un paquete despachado no se "desenvía" |
+| Tolerancia a la inconsistencia | Muy baja: es dinero de terceros | Media: un pedido puede quedar *pendiente* unos minutos |
+| Servicios externos | `red-pagos` (red interbancaria) | Pasarela de pago, transportista |
+
+:::info Lo que cambia y lo que no
+Cambian los nombres de los pasos y cuánto toleramos estados intermedios. **No
+cambia la mecánica**: pasos locales, compensaciones en orden inverso y
+mensajes idempotentes.
+:::

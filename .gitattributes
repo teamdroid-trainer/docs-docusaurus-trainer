@@ -1,0 +1,6 @@
+# Archify is vendored as-is (upstream v3.3.4): keep its bytes and LF endings.
+.claude/skills/archify/** -text
+
+# Generated Archify diagrams: byte-for-byte what the renderer produced.
+static/diagrams/** -text
+src/components/ArchifyDiagram/diagrams.generated.json -text

@@ -18,3 +18,8 @@
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+
+# Agent skills are versioned with the project; other local agent files are not.
+!/.claude/
+/.claude/*
+!/.claude/skills/

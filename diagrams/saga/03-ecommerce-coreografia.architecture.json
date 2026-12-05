@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "E-commerce coreografiado: pedido, stock, pago y envío",
+    "output": "static/diagrams/saga/03-ecommerce-coreografia.architecture.html",
+    "locale": "es", "quality_profile": "showcase"
+  },
+  "layout": { "mode": "auto" },
+  "components": [
+    { "id": "cliente", "type": "external", "label": "Cliente", "sublabel": "tienda online" },
+    { "id": "pedidos", "type": "backend", "label": "pedidos-service", "sublabel": "pedido PENDIENTE" },
+    { "id": "kafka", "type": "messagebus", "label": "Kafka", "sublabel": "eventos de pedido" },
+    { "id": "inventario", "type": "backend", "label": "inventario-service", "sublabel": "reservar / liberar stock" },
+    { "id": "pagos", "type": "backend", "label": "pagos-service", "sublabel": "cobrar / reembolsar" },
+    { "id": "envios", "type": "backend", "label": "envios-service", "sublabel": "programar envío" }
+  ],
+  "connections": [
+    { "id": "k1", "from": "cliente", "to": "pedidos", "label": "1 · POST /pedidos", "variant": "emphasis" },
+    { "id": "k2", "from": "pedidos", "to": "kafka", "label": "2 · PedidoCreado", "variant": "emphasis" },
+    { "id": "k3", "from": "kafka", "to": "inventario", "label": "3 · reserva stock" },
+    { "id": "k4", "from": "inventario", "to": "kafka", "label": "4 · StockReservado", "variant": "dashed" },
+    { "id": "k5", "from": "kafka", "to": "pagos", "label": "5 · cobra" },
+    { "id": "k6", "from": "pagos", "to": "kafka", "label": "6 · PagoAprobado / Rechazado", "variant": "dashed" },
+    { "id": "k7", "from": "kafka", "to": "envios", "label": "7 · programa envío" },
+    { "id": "k8", "from": "envios", "to": "kafka", "label": "8 · EnvioProgramado", "variant": "dashed" },
+    { "id": "k9", "from": "kafka", "to": "pedidos", "label": "9 · CONFIRMADO o CANCELADO", "variant": "dashed" }
+  ],
+  "cards": [
+    { "dot": "rose", "title": "Si el pago se rechaza", "items": ["inventario-service escucha PagoRechazado y libera el stock", "pedidos-service marca el pedido CANCELADO"] },
+    { "dot": "amber", "title": "Paso sin vuelta atrás", "items": ["Un paquete enviado no se 'desenvía': el envío va al final"] }
+  ]
+}

@@ -1,0 +1,296 @@
+---
+id: saga-restate
+title: "5. Restate y comparativa"
+sidebar_label: "5. Restate y comparativa"
+description: "La saga de transferencia como handler durable de Restate con un objeto virtual por cuenta, el mismo ejemplo en e-commerce y la comparación de las cuatro variantes del curso."
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Restate y comparativa
+
+## Qué es Restate
+
+**Restate** es otra plataforma de código abierto de ejecución durable, con la
+misma promesa que Temporal: el código que empieza, **termina**, aunque el
+proceso se caiga a la mitad. Cambia la forma de lograrlo.
+
+Restate es **un solo servidor que se pone delante de tus servicios**, como un
+proxy HTTP con memoria:
+
+1. Nadie llama a tu servicio directamente: la petición llega a Restate, a su puerta de entrada (el **ingress**).
+2. Restate anota la petición y **llama él a tu servicio por HTTP**. El método que recibe la llamada se llama **handler**.
+3. Mientras el handler avanza, cada paso con efectos (`Restate.run`) y su resultado se anota en un **journal**, una bitácora de esa invocación.
+4. Si tu servicio se cae, Restate lo vuelve a llamar y le entrega el journal: los pasos ya anotados no se repiten, se devuelve su resultado guardado.
+
+| | Temporal | Restate |
+|---|---|---|
+| Quién ejecuta tu código | Un **worker** tuyo que pide trabajo a una cola del servidor | Tu servicio HTTP, al que **Restate llama** |
+| Dónde se recuerda el progreso | Historial en Temporal Server | Journal en Restate Server |
+| Qué despliegas aparte | Temporal Server + su base de datos | Un binario de Restate (guarda su propio estado) |
+| Regla para el código | El workflow entero debe ser determinista | Los efectos van dentro de `Restate.run` |
+| Estado por entidad | No trae un modelo propio | **Objetos virtuales**: estado y cola por clave |
+
+| Concepto | Qué es | En el laboratorio |
+|---|---|---|
+| **Restate Server** | Servidor que recibe invocaciones, guarda el journal y llama a los handlers | Contenedor `restate` (ingress en el puerto 8080) |
+| **Servicio con handler durable** | Un método Java cuyo progreso queda en el journal | `TransferenciaSaga.ejecutar` en `restate-service` |
+| **`Restate.run`** | Un paso con efectos (HTTP, BD), registrado una sola vez | `acreditar`: `transferencias-service` llama a `red-pagos` |
+| **Objeto virtual** | Estado y handlers con una **clave**; una invocación a la vez por clave | `Cuenta`, clave = número de cuenta |
+| **`TerminalException`** | Error de negocio: no se reintenta y dispara las compensaciones | Saldo insuficiente, destino inválido |
+| **Cliente del ingress** | Quien envía la invocación a Restate; no ejecuta pasos | `workflow-manager` |
+
+## La arquitectura
+
+<ArchifyDiagram id="saga/06-restate-arquitectura.architecture" minHeight={640} />
+
+Igual que con Temporal, el cliente solo conoce a **`workflow-manager`**.
+
+| Paso | Qué ocurre |
+|---|---|
+| 1 | El cliente pide la transferencia a `workflow-manager` |
+| 2 | `workflow-manager` envía la invocación `TransferenciaSaga/ejecutar` al ingress de Restate, con `idempotency-key` = `transferenciaId` |
+| 3 | Responde `202 Accepted` sin esperar el resultado |
+| 4 | Restate anota la invocación y llama al handler en `restate-service` |
+| 5 | El handler pide al objeto virtual `Cuenta` que reserve; el objeto llama a `cuentas-service` |
+| 6-7 | `acreditar` en `transferencias-service`, que llama a `red-pagos` |
+| 8 | El objeto virtual `Cuenta` confirma el débito |
+
+Cada paso queda anotado en el journal (flecha punteada). Si `restate-service`
+se reinicia en el paso 7, Restate lo vuelve a invocar y la reserva del paso 5
+no se repite.
+
+## El objeto virtual: una cuenta, una operación a la vez
+
+<ArchifyDiagram id="saga/06-restate-objeto-virtual.sequence" minHeight={480} />
+
+Dos transferencias sobre la cuenta `001` llegan a la vez. Restate las encola
+por clave: la segunda solo empieza cuando la primera termina, así que nunca
+leen el mismo saldo. En el orquestador propio esto exigiría un *lock* en Redis
+o en la base de datos.
+
+## La saga de transferencia en Restate
+
+<Tabs>
+<TabItem value="saga" label="Handler de la saga">
+
+```java title="restate-service · TransferenciaSaga.java"
+@Service
+public class TransferenciaSaga {
+
+    private final TransferenciasApi transferencias;   // cliente REST
+
+    public TransferenciaSaga(TransferenciasApi transferencias) {
+        this.transferencias = transferencias;
+    }
+
+    @Handler
+    public EstadoSaga ejecutar(SolicitudTransferencia s) {
+        List<Runnable> compensaciones = new ArrayList<>();
+        var origen = Restate.virtualObject(Cuenta.class, s.cuentaOrigen());
+        try {
+            compensaciones.add(() -> origen.liberarReserva(s.transferenciaId()));          // C1
+            origen.reservar(new Reserva(s.transferenciaId(), s.monto()));                  // T1
+
+            compensaciones.add(() -> Restate.run("revertir-acreditacion",                  // C2
+                    () -> transferencias.revertir(s.transferenciaId())));
+            Restate.run("acreditar",                                                       // T2
+                    () -> transferencias.acreditar(s.transferenciaId(), s.cuentaDestino(), s.monto()));
+
+            origen.confirmarDebito(s.transferenciaId());                                   // T3
+            return EstadoSaga.COMPLETADA;
+
+        } catch (TerminalException e) {
+            Collections.reverse(compensaciones);   // orden inverso: C2, C1
+            compensaciones.forEach(Runnable::run);
+            throw e;                               // la invocación termina como fallida
+        }
+    }
+}
+```
+
+</TabItem>
+<TabItem value="cuenta" label="Objeto virtual Cuenta">
+
+```java title="restate-service · Cuenta.java"
+@VirtualObject
+public class Cuenta {
+
+    private static final StateKey<Reserva> RESERVA_ACTIVA = StateKey.of("reserva", Reserva.class);
+    private final CuentasApi cuentas;   // cliente REST de cuentas-service
+
+    public Cuenta(CuentasApi cuentas) {
+        this.cuentas = cuentas;
+    }
+
+    @Handler
+    public void reservar(Reserva r) {
+        String numero = Restate.key();                       // la clave del objeto
+        boolean ok = Restate.run("reservar", Boolean.class,
+                () -> cuentas.reservar(numero, r.transferenciaId(), r.monto()));
+        if (!ok) throw new TerminalException("Saldo insuficiente en " + numero);
+        Restate.state().set(RESERVA_ACTIVA, r);
+    }
+
+    @Handler
+    public void liberarReserva(String transferenciaId) {
+        if (Restate.state().get(RESERVA_ACTIVA).isEmpty()) return;   // idempotente
+        String numero = Restate.key();   // fuera de run: dentro no se usan otras operaciones de Restate
+        Restate.run("liberar", () -> cuentas.liberar(numero, transferenciaId));
+        Restate.state().clear(RESERVA_ACTIVA);
+    }
+
+    @Handler
+    public void confirmarDebito(String transferenciaId) {
+        String numero = Restate.key();
+        Restate.run("confirmar", () -> cuentas.confirmar(numero, transferenciaId));
+        Restate.state().clear(RESERVA_ACTIVA);
+    }
+}
+```
+
+</TabItem>
+<TabItem value="manager" label="workflow-manager">
+
+```java title="workflow-manager · RestateIngress.java"
+@RegisterRestClient(configKey = "restate-ingress")
+@Path("/TransferenciaSaga/ejecutar")
+public interface RestateIngress {
+
+    @POST
+    @Path("/send")   // envía la invocación y vuelve de inmediato, sin esperar el handler
+    InvocacionEnviada enviar(@HeaderParam("idempotency-key") String clave,
+                             SolicitudTransferencia solicitud);
+}
+```
+
+```java title="workflow-manager · TransferenciasResource.java"
+@Path("/transferencias")
+public class TransferenciasResource {
+
+    @Inject @RestClient RestateIngress restate;
+
+    @POST
+    public Response crear(SolicitudTransferencia s) {                       // 1
+        InvocacionEnviada inv = restate.enviar(s.transferenciaId(), s);     // 2 · misma clave = misma invocación
+        return Response.accepted(new TransferenciaCreada(s.transferenciaId(), inv.invocationId()))
+                       .build();                                            // 3 · 202
+    }
+}
+```
+
+```properties title="workflow-manager · application.properties"
+quarkus.rest-client.restate-ingress.url=http://localhost:8080
+```
+
+Si el cliente repite el `POST` con el mismo `transferenciaId`, Restate
+reconoce la `idempotency-key` y no inicia una segunda saga.
+
+</TabItem>
+<TabItem value="arranque" label="Arranque y registro">
+
+```java title="restate-service · RestateEndpoint.java"
+@ApplicationScoped
+public class RestateEndpoint {
+
+    void alIniciar(@Observes StartupEvent evento, TransferenciasApi transferencias, CuentasApi cuentas) {
+        RestateHttpServer.listen(Endpoint
+                .bind(new TransferenciaSaga(transferencias))
+                .bind(new Cuenta(cuentas)));            // escucha en el puerto 9080
+    }
+}
+```
+
+```bash title="Registrar el servicio y probar la invocación"
+# Restate descubre los handlers del servicio
+restate deployments register http://localhost:9080
+
+# Lo mismo que hace workflow-manager en el paso 2: /send no espera el resultado
+curl localhost:8080/TransferenciaSaga/ejecutar/send \
+  -H 'idempotency-key: 7f3c9a1e' \
+  --json '{"transferenciaId":"7f3c9a1e","cuentaOrigen":"001","cuentaDestino":"002","monto":100.00}'
+```
+
+```xml title="pom.xml"
+<dependency>
+    <groupId>dev.restate</groupId>
+    <artifactId>sdk-java-http</artifactId>
+</dependency>
+<!-- Revisa en la guía Java de Restate si tu versión requiere además su procesador de anotaciones -->
+```
+
+</TabItem>
+</Tabs>
+
+:::note Versión del SDK
+Los ejemplos usan la API del SDK Java de Restate 2.9 o superior (`Restate.run`,
+`Restate.state()`, `Restate.virtualObject`), sin parámetro `Context` en los
+handlers. Código anterior con `ctx.run(...)` usa la API previa, hoy obsoleta.
+Referencia: [documentación Java de Restate](https://docs.restate.dev/develop/java/overview)
+y [guía de sagas](https://docs.restate.dev/guides/sagas).
+:::
+
+:::tip TerminalException frente a excepción normal
+Una excepción normal hace que Restate **reintente** el paso (caída de red,
+servicio reiniciando). `TerminalException` significa "esto no se arregla
+reintentando": corta los reintentos y entra al `catch` que compensa.
+:::
+
+## E-commerce con Restate
+
+```java title="PedidoSaga.java"
+@Handler
+public EstadoPedido ejecutar(Pedido p) {
+    List<Runnable> compensaciones = new ArrayList<>();
+    try {
+        compensaciones.add(() -> Restate.run("liberar-stock", () -> inventario.liberar(p.id())));
+        Restate.run("reservar-stock", () -> inventario.reservar(p.id(), p.items()));
+
+        compensaciones.add(() -> Restate.run("reembolsar", () -> pagos.reembolsar(p.id())));
+        Restate.run("cobrar", () -> pagos.cobrar(p.id(), p.total()));   // rechazo => TerminalException
+
+        Restate.run("programar-envio", () -> envios.programar(p.id(), p.direccion()));
+        return EstadoPedido.CONFIRMADO;
+    } catch (TerminalException e) {
+        Collections.reverse(compensaciones);
+        compensaciones.forEach(Runnable::run);
+        throw e;
+    }
+}
+```
+
+:::info Objeto virtual por producto
+En e-commerce, el objeto virtual natural es el **producto** (o el carrito): dos
+clientes que compran la última unidad se atienden de uno en uno, como dos
+transferencias sobre la misma cuenta.
+:::
+
+## Las cuatro variantes frente a frente
+
+| | v1 Coreografía | v2 Orquestador propio | v3 Temporal | v4 Restate |
+|---|---|---|---|---|
+| Punto de entrada del cliente | `transferencias-service` | `orquestador-service` | `workflow-manager` | `workflow-manager` |
+| Quién decide el siguiente paso | Cada servicio | `orquestador-service` | Workflow | Handler durable |
+| Dónde vive el estado | Repartido en eventos | Redis | Historial de Temporal | Journal y estado de Restate |
+| Recuperación tras caída | Outbox + reintentos de Kafka | Código propio que lee Redis | Replay automático | Reinvocación con journal |
+| Concurrencia por cuenta | Clave de partición | Clave de partición o lock | Un workflow por `transferenciaId` | Objeto virtual por cuenta |
+| Infraestructura extra | Ninguna | Redis | Temporal Server (+ BD) | Restate Server |
+| Código de coordinación | Repartido | Mucho, propio | Poco | Poco |
+| Restricción principal | Flujo difícil de seguir | Mantener la máquina de estados | Determinismo del workflow | Pasos con efectos dentro de `Restate.run` |
+| Días del curso | 2-3 | 4-6 | 7-8 | 9 |
+
+### ¿Cuál elegir?
+
+| Si tu caso… | Empieza por |
+|---|---|
+| Tiene 2-3 pasos y equipos que publican eventos de todas formas | Coreografía |
+| Necesita control total, sin plataformas nuevas, y el equipo domina Kafka y Redis | Orquestador propio |
+| Tiene flujos largos (horas o días), muchos pasos, timeouts y aprobaciones humanas | Temporal |
+| Necesita ejecución durable con poca operación y concurrencia por entidad | Restate |
+
+:::tip Para cerrar la clase
+Las cuatro variantes implementan **la misma saga**. Lo que cambia es cuánto
+código de coordinación escribes tú y cuánto delegas en una plataforma. El día
+10 aplicaremos esta tabla a procesos reales de la institución.
+:::

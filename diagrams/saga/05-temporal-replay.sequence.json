@@ -1,0 +1,173 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Ejecución durable: un worker cae y otro continúa sin repetir pasos",
+    "output": "static/diagrams/saga/05-temporal-replay.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "security": {
+          "label": "caída"
+        },
+        "dashed": {
+          "label": "mensaje asíncrono"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "wa",
+      "type": "backend",
+      "label": "worker A",
+      "sublabel": "temporal-worker"
+    },
+    {
+      "id": "temporal",
+      "type": "cloud",
+      "label": "Temporal Server",
+      "sublabel": "historial"
+    },
+    {
+      "id": "wb",
+      "type": "backend",
+      "label": "worker B",
+      "sublabel": "temporal-worker"
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "cuentas-service",
+      "sublabel": "REST"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "transferencias-service",
+      "sublabel": "REST"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 290,
+      "label": "worker A ejecuta T1"
+    },
+    {
+      "from": 296,
+      "to": 440,
+      "label": "worker A cae · worker B retoma"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "temporal",
+      "to": "wa",
+      "y": 160,
+      "label": "1 · tarea de workflow"
+    },
+    {
+      "id": "m2",
+      "from": "wa",
+      "to": "cuentas",
+      "y": 188,
+      "label": "2 · reservarFondos",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m3",
+      "from": "cuentas",
+      "to": "wa",
+      "y": 216,
+      "label": "3 · OK",
+      "variant": "return"
+    },
+    {
+      "id": "m4",
+      "from": "wa",
+      "to": "temporal",
+      "y": 244,
+      "label": "4 · ActivityCompleted",
+      "variant": "dashed",
+      "note": "queda escrito en el historial"
+    },
+    {
+      "id": "m5",
+      "from": "temporal",
+      "to": "wa",
+      "y": 306,
+      "label": "5 · tarea siguiente: sin respuesta",
+      "variant": "security"
+    },
+    {
+      "id": "m6",
+      "from": "temporal",
+      "to": "wb",
+      "y": 334,
+      "label": "6 · tarea + historial",
+      "note": "replay: reservarFondos no se repite, su resultado se lee del historial"
+    },
+    {
+      "id": "m7",
+      "from": "wb",
+      "to": "transf",
+      "y": 400,
+      "label": "7 · acreditar",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m8",
+      "from": "transf",
+      "to": "wb",
+      "y": 428,
+      "label": "8 · OK",
+      "variant": "return"
+    }
+  ],
+  "activations": [
+    {
+      "participant": "wa",
+      "from": 160,
+      "to": 250,
+      "type": "backend"
+    },
+    {
+      "participant": "cuentas",
+      "from": 188,
+      "to": 222,
+      "type": "backend"
+    },
+    {
+      "participant": "wb",
+      "from": 334,
+      "to": 434,
+      "type": "backend"
+    },
+    {
+      "participant": "transf",
+      "from": 400,
+      "to": 434,
+      "type": "backend"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Replay",
+      "items": [
+        "El worker B vuelve a ejecutar el código del workflow desde el inicio",
+        "Los pasos ya registrados devuelven su resultado guardado"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Determinismo",
+      "items": [
+        "Por eso el workflow no puede usar la hora, números aleatorios ni llamadas de red directas"
+      ]
+    }
+  ]
+}

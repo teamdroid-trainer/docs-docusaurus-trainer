@@ -1,0 +1,407 @@
+---
+id: saga-garantias-lra
+title: "3. Outbox, idempotencia y LRA"
+sidebar_label: "3. Outbox, idempotencia y LRA"
+description: "Tres fallos que rompen una saga sobre Kafka (mensaje perdido, mensaje duplicado, mensaje roto), cómo los resuelven outbox, idempotencia con Redis y DLQ, y qué cambia si se usa Quarkus LRA."
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Outbox, idempotencia y LRA
+
+En la página anterior cada servicio hacía dos cosas por cada paso de la saga:
+**guardar** en su base de datos y **avisar** por Kafka. Esta página responde a
+una pregunta: ¿qué pasa cuando algo falla justo entre esas dos cosas, o cuando
+Kafka entrega un mensaje más de una vez?
+
+Hay tres fallos posibles. Cada uno tiene su solución:
+
+| Fallo | Qué le pasa a la transferencia | Solución | Dónde vive |
+|---|---|---|---|
+| El mensaje **se pierde** | 100 quedan reservados y la saga no avanza | **Outbox** | Productor (quien publica) |
+| El mensaje **llega dos veces** | El destino recibe 200 en vez de 100 | **Idempotencia** | Consumidor (quien recibe) |
+| El mensaje **no se puede procesar nunca** | Bloquea todas las transferencias detrás de él | **Reintentos y DLQ** | Consumidor |
+
+Al final, la página muestra **Quarkus LRA**, una alternativa que evita
+construir todo esto a mano, y lo que cuesta usarla.
+
+## Fallo 1: el mensaje se pierde
+
+`cuentas-service` recibe `ReservarFondos`. Primero guarda la reserva en
+PostgreSQL; después publica `FondosReservados` en Kafka para que el
+orquestador continúe. Son **dos operaciones distintas**: no hay una
+transacción que incluya la base de datos y Kafka a la vez.
+
+<ArchifyDiagram id="saga/04-sin-outbox-mensaje-perdido.sequence" minHeight={460} />
+
+Si el proceso se cae entre el paso 4 (COMMIT hecho) y el paso 5 (publicar), la
+base de datos dice "100 reservados" y nadie más lo sabe. El orquestador espera
+una respuesta que nunca llega.
+
+:::warning ¿Y si publico primero y guardo después?
+Es el mismo hueco al revés: si el proceso se cae tras publicar y antes del
+COMMIT, el orquestador cree que hay fondos reservados que no existen.
+:::
+
+### La solución: outbox
+
+La idea es **no publicar directamente**. El evento se escribe como una fila en
+una tabla `outbox` de la **misma base de datos**, dentro de la **misma
+transacción** que la reserva. Así, o se guardan los dos o no se guarda
+ninguno. Después, una tarea aparte (el **relevo**) lee esa tabla y publica en
+Kafka.
+
+<ArchifyDiagram id="saga/04-outbox.sequence" minHeight={560} />
+
+| Paso | Qué ocurre | Por qué importa |
+|---|---|---|
+| 1 | Llega el comando `ReservarFondos` | — |
+| 2-3 | Una transacción guarda la reserva **y** la fila del evento | Si el proceso se cae aquí, el evento ya está escrito |
+| 4-5 | El relevo busca filas sin publicar | Corre cada segundo, aunque el servicio se haya reiniciado |
+| 6-7 | Publica en Kafka y espera la confirmación (ack) | Si Kafka está caído, la fila sigue pendiente y se reintenta |
+| 8 | Marca la fila como publicada | No se vuelve a enviar |
+| 9 | El orquestador recibe `FondosReservados` | La saga avanza |
+
+<Tabs>
+<TabItem value="tabla" label="Tabla outbox">
+
+```sql title="cuentas-service · db/migration/V2__outbox.sql"
+CREATE TABLE outbox (
+    id               UUID PRIMARY KEY,          -- es el mensajeId del evento
+    transferencia_id VARCHAR(64) NOT NULL,      -- clave del mensaje en Kafka
+    tipo             VARCHAR(64) NOT NULL,      -- FondosReservados, DebitoConfirmado…
+    payload          JSONB       NOT NULL,
+    creado_en        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    publicado_en     TIMESTAMPTZ                -- NULL = pendiente de publicar
+);
+CREATE INDEX outbox_pendientes ON outbox (creado_en) WHERE publicado_en IS NULL;
+```
+
+</TabItem>
+<TabItem value="caso" label="Pasos 2-3 · guardar">
+
+```java title="cuentas-service · aplicacion/servicio/ReservarFondosService.java"
+@ApplicationScoped
+public class ReservarFondosService implements ReservarFondosUseCase {
+
+    @Inject CuentaRepository cuentas;
+    @Inject OutboxRepository outbox;
+
+    @Override
+    @Transactional // la reserva y el evento se confirman juntos, o ninguno
+    public void ejecutar(ReservarFondos comando) {
+        Cuenta cuenta = cuentas.buscar(comando.cuentaOrigen());
+        cuenta.reservar(comando.transferenciaId(), comando.monto());
+        cuentas.guardar(cuenta);
+
+        // no se publica en Kafka: solo se inserta una fila
+        outbox.agregar(new FondosReservados(
+                UUID.randomUUID().toString(),   // mensajeId
+                comando.transferenciaId(), cuenta.id(), comando.monto()));
+    }
+}
+```
+
+</TabItem>
+<TabItem value="relevo" label="Pasos 4-8 · relevo">
+
+```java title="cuentas-service · infraestructura/adaptador/salida/mensajeria/RelevoOutbox.java"
+@ApplicationScoped
+public class RelevoOutbox {
+
+    @Inject OutboxRepository outbox;
+    @Channel("saga-respuestas") MutinyEmitter<String> emisor;   // tópico saga.respuestas
+
+    @Scheduled(every = "1s", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
+    @Transactional
+    void publicarPendientes() {
+        for (MensajeOutbox m : outbox.pendientes(100)) {                       // 4-5
+            // 6-7 · espera el ack de Kafka; la clave mantiene el orden por transferencia
+            emisor.sendMessageAndAwait(KafkaRecord.of(m.transferenciaId(), m.payload()));
+            m.marcarPublicado();                                               // 8
+        }
+    }
+}
+```
+
+</TabItem>
+</Tabs>
+
+:::info Lo que outbox no resuelve
+Si el relevo se cae después del ack (paso 7) y antes de marcar la fila (paso
+8), al volver la publica **otra vez**. Outbox garantiza que el mensaje sale
+**al menos una vez**, no exactamente una. Por eso existe el fallo 2.
+:::
+
+## Fallo 2: el mensaje llega dos veces
+
+Kafka también entrega **al menos una vez**. El consumidor procesa un mensaje y
+después confirma a Kafka que ya lo leyó (*commit del offset*). Si se reinicia
+entre esas dos cosas, Kafka le entrega el mismo mensaje de nuevo.
+
+Para `transferencias-service` eso es grave: recibir dos veces `Acreditar`
+significa llamar dos veces a `red-pagos` y enviar 200 en vez de 100.
+
+### La solución: idempotencia con Redis
+
+Un consumidor es **idempotente** si procesar el mismo mensaje una o diez veces
+deja el mismo resultado. Cada mensaje lleva un `mensajeId` único. Antes de
+procesarlo, el consumidor pregunta a Redis si ya lo procesó.
+
+<ArchifyDiagram id="saga/04-duplicado-idempotencia.sequence" minHeight={600} />
+
+| Paso | Qué ocurre |
+|---|---|
+| 1-3 | Llega `Acreditar` con `mensajeId m-81`. Redis no lo conoce: es nuevo |
+| 4-5 | Se envía el crédito a `red-pagos` |
+| 6 | Se guarda `procesado:m-81` en Redis durante 24 horas |
+| 7 | El servicio se reinicia antes de confirmar el offset |
+| 8-10 | Kafka entrega el mismo mensaje. Redis ya conoce `m-81`: se ignora |
+| 11 | Se confirma el offset. El destino recibió 100, una sola vez |
+
+<Tabs>
+<TabItem value="registro" label="Registro en Redis">
+
+```java title="transferencias-service · infraestructura/adaptador/salida/redis/RegistroIdempotencia.java"
+@ApplicationScoped
+public class RegistroIdempotencia {
+
+    private static final String PREFIJO = "procesado:";
+    private static final long TTL_SEGUNDOS = Duration.ofHours(24).toSeconds();
+
+    private final ValueCommands<String, String> valores;
+    private final KeyCommands<String> claves;
+
+    RegistroIdempotencia(RedisDataSource redis) {
+        this.valores = redis.value(String.class);
+        this.claves = redis.key();
+    }
+
+    public boolean yaProcesado(String mensajeId) {          // pasos 2 y 9
+        return claves.exists(PREFIJO + mensajeId);
+    }
+
+    public void marcarProcesado(String mensajeId) {         // paso 6
+        valores.setex(PREFIJO + mensajeId, TTL_SEGUNDOS, "1");
+    }
+}
+```
+
+</TabItem>
+<TabItem value="consumidor" label="Consumidor">
+
+```java title="transferencias-service · infraestructura/adaptador/entrada/mensajeria/ComandosConsumer.java"
+@ApplicationScoped
+public class ComandosConsumer {
+
+    @Inject RegistroIdempotencia idempotencia;
+    @Inject AcreditarUseCase acreditar;
+
+    @Incoming("transferencias-comandos")   // tópico transferencias.comandos
+    @Blocking                              // el offset se confirma al terminar el método
+    public void alRecibir(Acreditar comando) {
+        if (idempotencia.yaProcesado(comando.mensajeId())) {
+            return;                                    // duplicado: no se vuelve a acreditar
+        }
+        acreditar.ejecutar(comando);                   // llama a red-pagos
+        idempotencia.marcarProcesado(comando.mensajeId());
+    }
+}
+```
+
+Se marca **después** de procesar: si `acreditar` falla, Redis no guarda nada y
+el reintento vuelve a intentarlo.
+
+</TabItem>
+</Tabs>
+
+:::tip Cierra el último hueco en red-pagos
+Si el servicio se cae entre el paso 5 (crédito hecho) y el paso 6 (marcar en
+Redis), el mensaje se procesará otra vez. Para ese caso, `transferencias-service`
+envía la cabecera `Idempotency-Key: <transferenciaId>` a `red-pagos`, que
+rechaza un segundo crédito con la misma clave. Las redes de pagos reales
+funcionan así.
+:::
+
+## Fallo 3: el mensaje no se puede procesar nunca
+
+Algunos mensajes fallan siempre: un JSON mal formado, un campo obligatorio
+que falta. Kafka entrega los mensajes de una partición **en
+orden**: si el consumidor reintenta ese mensaje para siempre, todos los que
+vienen detrás quedan bloqueados.
+
+### La solución: reintentar poco y apartar a una DLQ
+
+<ArchifyDiagram id="saga/04-reintentos-dlq.sequence" minHeight={420} />
+
+1. El consumidor reintenta unas pocas veces, porque muchos fallos son pasajeros (la base de datos tardó, una conexión se cortó).
+2. Si sigue fallando, envía el mensaje a un tópico aparte, la **DLQ** (*dead letter queue*), y sigue con el siguiente.
+3. Alguien revisa la DLQ, corrige el problema y, si corresponde, vuelve a publicar el mensaje.
+
+```java title="cuentas-service · ComandosCuentaConsumer.java"
+@Incoming("cuentas-comandos")
+@Retry(maxRetries = 2, delay = 500)   // 3 intentos en total (SmallRye Fault Tolerance)
+@Blocking
+public void alRecibir(ComandoCuenta comando) { … }
+```
+
+```properties title="cuentas-service · application.properties"
+mp.messaging.incoming.cuentas-comandos.topic=cuentas.comandos
+# si el método sigue fallando tras los reintentos, el mensaje va a la DLQ
+mp.messaging.incoming.cuentas-comandos.failure-strategy=dead-letter-queue
+mp.messaging.incoming.cuentas-comandos.dead-letter-queue.topic=cuentas.comandos.dlq
+```
+
+:::tip Resumen de las tres piezas
+**Outbox**: el mensaje siempre sale. **Idempotencia**: si llega dos veces, se
+aplica una. **DLQ**: un mensaje roto no frena a los demás. Una saga sobre
+Kafka necesita las tres.
+:::
+
+## Quarkus LRA: la saga sin construir el orquestador
+
+Todo lo anterior (orquestador, estado en Redis, outbox, idempotencia) lo
+escribimos nosotros. Quarkus ofrece otra opción: la extensión
+`quarkus-narayana-lra`, que implementa **MicroProfile LRA** (*Long Running
+Actions*).
+
+Con LRA **no se escribe la máquina de estados**. Un servidor aparte, el
+**coordinador LRA**, recuerda qué servicios participaron en cada transferencia
+y, si algo falla, llama por HTTP al método de compensación de cada uno. Cada
+servicio solo marca sus métodos REST con anotaciones.
+
+| Concepto | Qué es | En la transferencia |
+|---|---|---|
+| LRA | Una saga en curso, identificada por un `lraId` (una URL) | Una transferencia |
+| Coordinador | Servidor que guarda los LRA y sus participantes | Narayana, desplegado aparte |
+| `@LRA(REQUIRES_NEW)` | El método **abre** un LRA nuevo | `POST /transferencias` |
+| `@LRA(MANDATORY, end = false)` | El método **se une** al LRA que llega en la cabecera | `PUT /reservas` en `cuentas-service` |
+| `@Compensate` | Método que el coordinador llama **si el LRA se cancela** | `liberarReserva` |
+| `@Complete` | Método que el coordinador llama **si el LRA se cierra bien** | Nada que hacer |
+| Regla de cierre | Si el método que abrió responde 2xx, se cierra; si responde 4xx o 5xx, se cancela | `409` cancela la transferencia |
+
+<ArchifyDiagram id="saga/04-lra-transferencia.sequence" minHeight={600} />
+
+| Paso | Qué ocurre |
+|---|---|
+| 1-3 | La anotación `@LRA` abre un LRA en el coordinador y recibe el `lraId` |
+| 4-6 | `cuentas-service` recibe el `lraId` en una cabecera HTTP, reserva y se registra como participante |
+| 7-8 | `red-pagos` rechaza el crédito |
+| 9 | El método responde `409`: Quarkus cancela el LRA en el coordinador |
+| 10 | El coordinador llama a `/reservas/compensate` y `cuentas-service` libera la reserva |
+| 11 | El cliente recibe el rechazo |
+
+<Tabs>
+<TabItem value="inicia" label="Abre el LRA: transferencias-service">
+
+```java title="transferencias-service · TransferenciaLraResource.java"
+@Path("/transferencias")
+public class TransferenciaLraResource {
+
+    @Inject @RestClient CuentasClient cuentas;
+    @Inject @RestClient RedPagosClient redPagos;
+
+    @POST
+    @LRA(value = LRA.Type.REQUIRES_NEW)   // 2-3 · abre el LRA; al terminar lo cierra o lo cancela
+    public Response transferir(@HeaderParam(LRA.LRA_HTTP_CONTEXT_HEADER) URI lraId,
+                               SolicitudTransferencia s) {
+        cuentas.reservar(lraId, s.cuentaOrigen(), s.monto());                  // 4-6
+        try {
+            redPagos.acreditar(new SolicitudCredito(s.id(), s.cuentaDestino(), s.monto())); // 7
+        } catch (CuentaInexistenteException e) {                               // 8 · 422
+            return Response.status(Response.Status.CONFLICT).build();          // 9 · 4xx cancela
+        }
+        return Response.ok().build();                                          // 2xx cierra
+    }
+}
+```
+
+</TabItem>
+<TabItem value="participa" label="Participante: cuentas-service">
+
+```java title="cuentas-service · ReservasLraResource.java"
+@Path("/reservas")
+public class ReservasLraResource {
+
+    @Inject ReservarFondosUseCase reservar;
+    @Inject LiberarReservaUseCase liberar;
+    @Inject ReservasPorLra reservasPorLra;   // tabla propia: lraId -> transferenciaId
+
+    @PUT
+    @LRA(value = LRA.Type.MANDATORY, end = false)   // 5 · se une al LRA que llega en la cabecera
+    public Response reservar(@HeaderParam(LRA.LRA_HTTP_CONTEXT_HEADER) URI lraId, Reserva r) {
+        reservar.ejecutar(r.aComando());
+        reservasPorLra.guardar(lraId, r.transferenciaId());  // la compensación solo recibirá el lraId
+        return Response.ok().build();
+    }
+
+    @PUT
+    @Path("/compensate")
+    @Compensate                                      // 10 · lo llama el coordinador
+    public Response compensar(@HeaderParam(LRA.LRA_HTTP_CONTEXT_HEADER) URI lraId) {
+        liberar.ejecutar(reservasPorLra.buscar(lraId));
+        return Response.ok(ParticipantStatus.Compensated.name()).build();
+    }
+
+    @PUT
+    @Path("/complete")
+    @Complete                                        // se llama si el LRA se cierra bien
+    public Response completar(@HeaderParam(LRA.LRA_HTTP_CONTEXT_HEADER) URI lraId) {
+        return Response.ok(ParticipantStatus.Completed.name()).build();
+    }
+}
+```
+
+</TabItem>
+<TabItem value="config" label="Dependencia y configuración">
+
+```xml title="pom.xml"
+<dependency>
+    <groupId>io.quarkus</groupId>
+    <artifactId>quarkus-narayana-lra</artifactId>
+</dependency>
+```
+
+```properties title="application.properties"
+# Sin esta propiedad, Dev Services levanta un coordinador en dev y test
+quarkus.lra.coordinator-url=http://localhost:50000/lra-coordinator
+```
+
+</TabItem>
+</Tabs>
+
+### La desventaja: todo es HTTP síncrono
+
+LRA ahorra mucho código, pero cada paso es una llamada HTTP: **el servicio
+tiene que estar disponible en ese momento**. Con Kafka, el comando espera en
+el tópico hasta que el servicio vuelve.
+
+<ArchifyDiagram id="saga/04-lra-servicio-caido.sequence" minHeight={520} />
+
+Con LRA, si `cuentas-service` está caído un minuto, la transferencia se
+**rechaza** (pasos 1-3). Con Kafka, la misma caída solo la **retrasa**: el
+cliente recibe `202`, el comando espera en el tópico y la saga sigue cuando el
+servicio vuelve (pasos 4-8).
+
+| | Quarkus LRA | Saga propia con Kafka + Redis |
+|---|---|---|
+| Transporte | HTTP entre servicios y con el coordinador | Mensajes en Kafka |
+| Si `cuentas-service` está caído | La transferencia se cancela | La transferencia espera y continúa |
+| Qué recibe la compensación | Solo el `lraId`: cada servicio debe guardar qué hizo | El comando trae los datos (`transferenciaId`, monto) |
+| Estado de la saga | Genérico, dentro del coordinador (activo, cerrando, cancelando) | Estados de negocio propios (`FONDOS_RESERVADOS`…) |
+| Pieza extra a operar | Coordinador Narayana con su propio almacenamiento | Kafka y Redis, que ya usamos para lo demás |
+| Decisión ante un fallo | Fija: 2xx cierra, 4xx/5xx cancela | Libre: reintentos, plazos, reglas por paso |
+| Código | Poco | Más: outbox, idempotencia, orquestador |
+
+:::info ¿Cuándo sí usar LRA?
+Flujos cortos, todos los servicios REST en la misma red, sin Kafka en la
+arquitectura y donde rechazar la operación ante una caída es aceptable.
+:::
+
+## Para comprobar lo aprendido
+
+1. ¿Por qué no basta con publicar en Kafka justo después del `COMMIT`?
+2. Outbox garantiza "al menos una vez". ¿Qué pieza convierte eso en "el efecto ocurre una vez"?
+3. ¿Por qué `transferencias-service` marca el mensaje en Redis **después** de llamar a `red-pagos` y no antes?
+4. Con LRA, ¿qué ve el cliente si `cuentas-service` se reinicia durante la transferencia? ¿Y con Kafka?

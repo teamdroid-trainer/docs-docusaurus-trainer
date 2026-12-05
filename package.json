@@ -14,7 +14,10 @@
     "serve": "docusaurus serve",
     "write-translations": "docusaurus write-translations",
     "write-heading-ids": "docusaurus write-heading-ids",
-    "typecheck": "tsc"
+    "typecheck": "tsc",
+    "diagrams:new": "node scripts/diagrams.mjs new",
+    "diagrams:build": "node scripts/diagrams.mjs build",
+    "diagrams:check": "node scripts/diagrams.mjs check"
   },
   "dependencies": {
     "@docusaurus/core": "3.9.2",

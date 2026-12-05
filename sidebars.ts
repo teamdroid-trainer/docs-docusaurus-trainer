@@ -157,6 +157,18 @@ const sidebars: SidebarsConfig = {
         'backend-java-quarkus/testing/session-08-testing',
       ],
     },
+    {
+      type: 'category',
+      label: 'Tema 9 - Fundamentos Patrón SAGA',
+      collapsed: true,
+      items: [
+        'backend-java-quarkus/patron-saga/saga-problema',
+        'backend-java-quarkus/patron-saga/saga-coreografia-orquestacion',
+        'backend-java-quarkus/patron-saga/saga-garantias-lra',
+        'backend-java-quarkus/patron-saga/saga-temporal',
+        'backend-java-quarkus/patron-saga/saga-restate',
+      ],
+    },
 
   ],
 };

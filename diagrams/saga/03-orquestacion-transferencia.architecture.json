@@ -1,0 +1,167 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Orquestador propio: punto de entrada, comandos y estado en Redis",
+    "output": "static/diagrams/saga/03-orquestacion-transferencia.architecture.html",
+    "locale": "es",
+    "quality_profile": "showcase"
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Cliente",
+      "sublabel": "canal digital"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "transferencias-service",
+      "sublabel": "orquestado · acreditar",
+      "explanation": "Ya no recibe al cliente: solo ejecuta los comandos Acreditar y RevertirAcreditacion que llegan por transferencias.comandos, llama a red-pagos y responde a saga.respuestas."
+    },
+    {
+      "id": "orq",
+      "type": "backend",
+      "label": "orquestador-service",
+      "sublabel": "API + máquina de estados",
+      "tag": "decide",
+      "explanation": "Es el punto de entrada: expone POST /transferencias y GET /transferencias/{id}. Conoce el orden de los pasos, guarda el estado en Redis antes de enviar cada comando y decide el siguiente paso o la compensación según cada respuesta."
+    },
+    {
+      "id": "redis",
+      "type": "database",
+      "label": "Redis",
+      "sublabel": "estado por transferenciaId"
+    },
+    {
+      "id": "kafka",
+      "type": "messagebus",
+      "label": "Kafka",
+      "sublabel": "*.comandos · saga.respuestas"
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "cuentas-service",
+      "sublabel": "reservar · confirmar · liberar"
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": "red interbancaria simulada"
+    }
+  ],
+  "connections": [
+    {
+      "id": "o1",
+      "from": "cliente",
+      "to": "orq",
+      "label": "1 · POST /transferencias",
+      "variant": "emphasis"
+    },
+    {
+      "id": "o3",
+      "from": "orq",
+      "to": "cliente",
+      "label": "3 · 202 Accepted",
+      "variant": "dashed"
+    },
+    {
+      "id": "o2",
+      "from": "orq",
+      "to": "redis",
+      "label": "2 · 6 · 10 · 13 · guarda estado"
+    },
+    {
+      "id": "op",
+      "from": "orq",
+      "to": "kafka",
+      "label": "publica comando",
+      "variant": "emphasis"
+    },
+    {
+      "id": "o4",
+      "from": "kafka",
+      "to": "cuentas",
+      "label": "4 · ReservarFondos"
+    },
+    {
+      "id": "o11",
+      "from": "kafka",
+      "to": "cuentas",
+      "label": "11 · ConfirmarDebito"
+    },
+    {
+      "id": "o7",
+      "from": "kafka",
+      "to": "transf",
+      "label": "7 · Acreditar"
+    },
+    {
+      "id": "o8",
+      "from": "transf",
+      "to": "red",
+      "label": "8 · POST /creditos",
+      "variant": "emphasis"
+    },
+    {
+      "id": "o5",
+      "from": "cuentas",
+      "to": "kafka",
+      "label": "5 · FondosReservados",
+      "variant": "dashed"
+    },
+    {
+      "id": "o12",
+      "from": "cuentas",
+      "to": "kafka",
+      "label": "12 · DebitoConfirmado",
+      "variant": "dashed"
+    },
+    {
+      "id": "o9",
+      "from": "transf",
+      "to": "kafka",
+      "label": "9 · Acreditada",
+      "variant": "dashed"
+    },
+    {
+      "id": "or",
+      "from": "kafka",
+      "to": "orq",
+      "label": "entrega respuesta",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Punto de entrada",
+      "items": [
+        "El cliente solo habla con orquestador-service",
+        "cuentas y transferencias son servicios orquestados: solo ejecutan comandos"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Un paso a la vez",
+      "items": [
+        "Guardar estado, enviar comando, esperar respuesta: 4-6, 7-10, 11-13",
+        "Cada mensaje lleva el transferenciaId como correlación"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Durabilidad",
+      "items": [
+        "Si el orquestador se reinicia, lee Redis y retoma las sagas pendientes"
+      ]
+    }
+  ]
+}

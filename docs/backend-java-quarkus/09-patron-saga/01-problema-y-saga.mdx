@@ -1,0 +1,140 @@
+---
+id: saga-problema
+title: "1. El problema y la saga"
+sidebar_label: "1. El problema y la saga"
+description: "Por qué una transferencia entre microservicios no cabe en una transacción, por qué no usamos 2PC y qué es una saga: pasos locales, compensaciones y estados."
+---
+
+# El problema y la saga
+
+Una institución mueve dinero entre cuentas. Con un monolito y una sola base de
+datos, una transferencia es un `BEGIN … COMMIT`. Con microservicios, cada
+servicio tiene **su propia base de datos** y esa garantía desaparece.
+
+<ArchifyDiagram id="saga/01-transferencia-sin-saga.sequence" minHeight={560} />
+
+Sigue los números: en los pasos 3-4 `cuentas-service` confirma el débito en
+**su** base de datos; en el paso 7 `red-pagos`, la red que lleva el crédito a
+la entidad destino, lo rechaza. Nadie devuelve el dinero.
+
+:::danger Lo que el alumno debe ver aquí
+El problema no es un bug de código: es que **no existe una transacción que
+abarque dos bases de datos**. Cualquier solución tiene que asumir eso.
+:::
+
+## Ruta del tema
+
+| Bloque | Página | Qué se lleva el alumno | Se construye en |
+|---|---|---|---|
+| Microservicios | 1. El problema y la saga | Vocabulario: paso local, compensación, estados | Día 2 |
+| Microservicios | [2. Coreografía y orquestación](./saga-coreografia-orquestacion) | Las dos formas de coordinar, en transferencias y en e-commerce | Días 2-5 |
+| Microservicios | [3. Outbox, idempotencia y LRA](./saga-garantias-lra) | Cómo no perder ni duplicar mensajes; qué ofrece LRA y qué cuesta | Días 3-6 |
+| Ejecución durable | [4. Temporal](./saga-temporal) | Workflow, activities, determinismo | Días 7-8 |
+| Ejecución durable | [5. Restate y comparativa](./saga-restate) | Handler durable, objeto virtual, criterios de elección | Días 9-10 |
+
+## ¿Por qué no una transacción distribuida (2PC)?
+
+El *two-phase commit* coordina varias bases de datos para que todas confirmen
+o todas deshagan. Funciona, pero no encaja con microservicios:
+
+<ArchifyDiagram id="saga/01-dos-fases-2pc.sequence" minHeight={560} />
+
+En la fase 1 cada base **bloquea** las filas y vota. Si el coordinador cae
+antes de la fase 2 (paso 5), ninguna base puede decidir sola: la cuenta 001
+queda bloqueada y cualquier otra operación sobre ella espera (pasos 6-7).
+
+| | 2PC | Saga |
+|---|---|---|
+| Bloqueos | Mantiene filas bloqueadas en **todas** las bases hasta el final | Cada paso confirma y libera de inmediato |
+| Disponibilidad | Si el coordinador o un participante cae, los demás esperan bloqueados | Cada servicio sigue atendiendo |
+| Soporte | Kafka, Redis y muchas bases no participan en XA | Solo necesita transacciones locales |
+| Consistencia | Inmediata (ACID) | **Eventual**: hay instantes intermedios visibles |
+
+:::tip Idea clave
+Una saga cambia **atomicidad** por **disponibilidad**: aceptamos estados
+intermedios a cambio de que ningún servicio quede esperando a otro.
+:::
+
+## Qué es una saga
+
+Una saga es una **secuencia de transacciones locales** `T1, T2, …, Tn`. Cada
+una confirma en la base de datos de su servicio. Si un paso falla, se ejecutan
+las **compensaciones** `Ci` de los pasos ya confirmados, del último al primero.
+
+<ArchifyDiagram id="saga/01-saga-concepto.sequence" minHeight={560} />
+
+Compara con el 2PC: tras el paso 2 la cuenta ya está libre y otra operación
+la consulta al instante (pasos 3-4). Cuando `red-pagos` rechaza el crédito
+(paso 7), no hay `ROLLBACK` global: la saga ejecuta la compensación
+`liberarReserva` (paso 9).
+
+Nuestra saga de transferencia tiene tres pasos:
+
+| Paso | Servicio | Qué hace | Compensación | Tipo de paso |
+|---|---|---|---|---|
+| T1 `reservarFondos` | `cuentas-service` | Mueve el monto de *disponible* a *reservado* en la cuenta origen | C1 `liberarReserva` | Compensable |
+| T2 `acreditar` | `transferencias-service` | Envía el crédito a `red-pagos`; **puede fallar** (cuenta inexistente, timeout) | C2 `revertirAcreditacion` | Compensable |
+| T3 `confirmarDebito` | `cuentas-service` | Descuenta definitivamente lo reservado | — | Último paso: se reintenta hasta completar |
+
+:::info Tipos de paso
+- **Compensable**: se puede deshacer con otra transacción (`liberarReserva`).
+- **Pivote**: el punto de no retorno; si confirma, la saga ya solo avanza.
+- **Reintentable**: va después del pivote, no se compensa, se reintenta hasta que funcione.
+
+Ordena los pasos así: compensables primero, pivote, reintentables al final.
+Por eso reservamos antes de debitar: una reserva se libera fácil, un débito no.
+:::
+
+:::warning Compensar no es borrar
+Una compensación es **otra transacción de negocio** que deja rastro
+(`liberarReserva`), no un `ROLLBACK`. Entre T1 y C1 el saldo reservado fue
+visible: eso es consistencia eventual.
+:::
+
+## Consistencia eventual
+
+Con una sola base de datos, el sistema pasa de un estado correcto a otro
+correcto **en un instante** (el `COMMIT`): nadie ve nunca medio camino. Eso es
+**consistencia inmediata**.
+
+En una saga cada servicio confirma por su cuenta, así que durante unos
+milisegundos o segundos el sistema muestra **estados intermedios**. La promesa
+es otra: si no llegan cambios nuevos, todos los servicios **terminan**
+mostrando un estado coherente. Eso es **consistencia eventual**.
+
+| Momento | Cuenta origen (disponible / reservado) | Cuenta destino | Estado de la transferencia | ¿Coherente? |
+|---|---|---|---|---|
+| Antes | 500 / 0 | 200 | — | Sí |
+| Tras T1 `reservarFondos` | 400 / 100 | 200 | `FONDOS_RESERVADOS` | Intermedio: el dinero está apartado, aún no llegó |
+| Tras T2 `acreditar` | 400 / 100 | 300 | `ACREDITADA` | Intermedio: el destino ya lo tiene, el origen aún no lo descontó |
+| Tras T3 `confirmarDebito` | 400 / 0 | 300 | `COMPLETADA` | Sí |
+| Si T2 falla, tras C1 `liberarReserva` | 500 / 0 | 200 | `COMPENSADA` | Sí |
+
+:::tip Cómo se diseña con consistencia eventual
+- **El estado intermedio debe ser seguro**: por eso reservamos. Un monto reservado no se puede gastar dos veces, aunque todavía no esté debitado.
+- **El estado intermedio debe ser visible y honesto**: `GET /transferencias/{id}` responde `FONDOS_RESERVADOS`, no "completada".
+- **Todo estado intermedio tiene salida**: o avanza hasta `COMPLETADA` o se compensa hasta `COMPENSADA`. Nunca se queda a medias para siempre.
+:::
+
+## Los estados de la saga
+
+Cada transferencia guarda su estado. El mismo modelo se usa en las cuatro
+variantes del curso, y es lo que devuelve `GET /transferencias/{id}`.
+
+<ArchifyDiagram id="saga/01-estados-saga.lifecycle" minHeight={560} />
+
+| Estado | Significado |
+|---|---|
+| `INICIADA` | Transferencia registrada, ningún paso ejecutado |
+| `FONDOS_RESERVADOS` | T1 confirmado |
+| `ACREDITADA` | T2 confirmado |
+| `COMPLETADA` | T3 confirmado: fin feliz |
+| `COMPENSANDO` | Un paso falló; se ejecutan compensaciones |
+| `COMPENSADA` | Todo lo confirmado se deshizo |
+| `FALLIDA` | Rechazada antes de empezar, o una compensación no pudo completarse (revisión manual) |
+
+## Para comprobar lo aprendido
+
+1. Explica con el diagrama de estados qué pasa si `red-pagos` rechaza el crédito.
+2. ¿Por qué `confirmarDebito` no tiene compensación?
+3. ¿Qué ve un cliente que consulta su saldo entre T1 y C1?

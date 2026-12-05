@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "2PC: si el coordinador cae, las filas quedan bloqueadas",
+    "output": "static/diagrams/saga/01-dos-fases-2pc.sequence.html",
+    "locale": "es", "quality_profile": "showcase",
+    "legend": { "entries": { "security": { "label": "fallo / bloqueo" } } }
+  },
+  "participants": [
+    { "id": "coord", "type": "backend", "label": "Coordinador 2PC", "sublabel": "gestor de transacciones XA" },
+    { "id": "dbc", "type": "database", "label": "BD cuentas", "sublabel": "PostgreSQL" },
+    { "id": "dbt", "type": "database", "label": "BD transferencias", "sublabel": "PostgreSQL" },
+    { "id": "otra", "type": "external", "label": "Otra operación", "sublabel": "débito de la cuenta 001" }
+  ],
+  "segments": [
+    { "from": 150, "to": 272, "label": "Fase 1 · preparar y votar" },
+    { "from": 278, "to": 412, "label": "Fase 2 · el coordinador cae" }
+  ],
+  "messages": [
+    { "id": "m1", "from": "coord", "to": "dbc", "y": 160, "label": "1 · PREPARE débito", "variant": "emphasis", "note": "fila de la cuenta 001 bloqueada" },
+    { "id": "m2", "from": "dbc", "to": "coord", "y": 204, "label": "2 · voto SÍ", "variant": "return" },
+    { "id": "m3", "from": "coord", "to": "dbt", "y": 232, "label": "3 · PREPARE crédito", "variant": "emphasis" },
+    { "id": "m4", "from": "dbt", "to": "coord", "y": 260, "label": "4 · voto SÍ", "variant": "return" },
+    { "id": "m5", "from": "coord", "to": "dbc", "y": 288, "label": "5 · COMMIT nunca enviado", "variant": "security", "note": "el coordinador cae entre las dos fases" },
+    { "id": "m6", "from": "otra", "to": "dbc", "y": 332, "label": "6 · debitar cuenta 001", "variant": "emphasis" },
+    { "id": "m7", "from": "dbc", "to": "otra", "y": 360, "label": "7 · espera…", "variant": "security", "note": "bloqueada hasta que el coordinador vuelva" }
+  ],
+  "activations": [
+    { "participant": "coord", "from": 160, "to": 294, "type": "backend" },
+    { "participant": "dbc", "from": 160, "to": 404, "type": "database" },
+    { "participant": "dbt", "from": 232, "to": 404, "type": "database" }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "Cómo funciona", "items": ["Fase 1: todas las bases preparan, bloquean y votan", "Fase 2: el coordinador ordena COMMIT o ROLLBACK a todas"] },
+    { "dot": "rose", "title": "El problema", "items": ["Tras votar SÍ, una base no puede decidir sola", "Si el coordinador cae, las filas quedan bloqueadas y todo lo que las toca espera"] },
+    { "dot": "amber", "title": "Además", "items": ["Kafka y Redis no participan en transacciones XA"] }
+  ]
+}
