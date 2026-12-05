@@ -1,0 +1,242 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Orquestador propio: fallo en la acreditación y compensación",
+    "output": "static/diagrams/saga/03-orquestacion-compensacion.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "security": {
+          "label": "fallo / compensación"
+        },
+        "dashed": {
+          "label": "mensaje asíncrono"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Cliente",
+      "sublabel": "canal digital"
+    },
+    {
+      "id": "orq",
+      "type": "backend",
+      "label": "orquestador-service",
+      "sublabel": "API + máquina de estados"
+    },
+    {
+      "id": "redis",
+      "type": "database",
+      "label": "Redis",
+      "sublabel": "estado de la saga"
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "cuentas-service",
+      "sublabel": "saldos"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "transferencias-service",
+      "sublabel": "orquestado · acreditar"
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": "red interbancaria simulada"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 312,
+      "label": "Entrada y T1"
+    },
+    {
+      "from": 318,
+      "to": 424,
+      "label": "T2 rechazada"
+    },
+    {
+      "from": 430,
+      "to": 535,
+      "label": "C1 · compensar"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "cliente",
+      "to": "orq",
+      "y": 160,
+      "label": "1 · POST /transferencias",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m2",
+      "from": "orq",
+      "to": "redis",
+      "y": 188,
+      "label": "2 · INICIADA"
+    },
+    {
+      "id": "m3",
+      "from": "orq",
+      "to": "cliente",
+      "y": 216,
+      "label": "3 · 202 Accepted",
+      "variant": "return"
+    },
+    {
+      "id": "m4",
+      "from": "orq",
+      "to": "cuentas",
+      "y": 244,
+      "label": "4 · ReservarFondos",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m5",
+      "from": "cuentas",
+      "to": "orq",
+      "y": 272,
+      "label": "5 · FondosReservados",
+      "variant": "return"
+    },
+    {
+      "id": "m6",
+      "from": "orq",
+      "to": "redis",
+      "y": 300,
+      "label": "6 · FONDOS_RESERVADOS"
+    },
+    {
+      "id": "m7",
+      "from": "orq",
+      "to": "transf",
+      "y": 328,
+      "label": "7 · Acreditar",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m8",
+      "from": "transf",
+      "to": "red",
+      "y": 356,
+      "label": "8 · POST /creditos",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m9",
+      "from": "red",
+      "to": "transf",
+      "y": 384,
+      "label": "9 · 422 cuenta inexistente",
+      "variant": "security"
+    },
+    {
+      "id": "m10",
+      "from": "transf",
+      "to": "orq",
+      "y": 412,
+      "label": "10 · AcreditacionRechazada",
+      "variant": "security"
+    },
+    {
+      "id": "m11",
+      "from": "orq",
+      "to": "redis",
+      "y": 440,
+      "label": "11 · COMPENSANDO"
+    },
+    {
+      "id": "m12",
+      "from": "orq",
+      "to": "cuentas",
+      "y": 468,
+      "label": "12 · LiberarReserva (C1)",
+      "variant": "security"
+    },
+    {
+      "id": "m13",
+      "from": "cuentas",
+      "to": "orq",
+      "y": 496,
+      "label": "13 · ReservaLiberada",
+      "variant": "return"
+    },
+    {
+      "id": "m14",
+      "from": "orq",
+      "to": "redis",
+      "y": 524,
+      "label": "14 · COMPENSADA"
+    }
+  ],
+  "activations": [
+    {
+      "participant": "orq",
+      "from": 160,
+      "to": 530,
+      "type": "backend"
+    },
+    {
+      "participant": "cuentas",
+      "from": 244,
+      "to": 278,
+      "type": "backend"
+    },
+    {
+      "participant": "transf",
+      "from": 328,
+      "to": 418,
+      "type": "backend"
+    },
+    {
+      "participant": "red",
+      "from": 356,
+      "to": 390,
+      "type": "external"
+    },
+    {
+      "participant": "cuentas",
+      "from": 468,
+      "to": 502,
+      "type": "backend"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Estado primero",
+      "items": [
+        "El orquestador escribe el estado en Redis antes de cada comando",
+        "Así puede retomar tras un reinicio"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Orden inverso",
+      "items": [
+        "Solo T1 se había confirmado, así que solo se ejecuta C1"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Transporte",
+      "items": [
+        "Comandos y respuestas viajan por Kafka (omitido para leer mejor)",
+        "El cliente consulta el resultado con GET /transferencias/{id}"
+      ]
+    }
+  ]
+}

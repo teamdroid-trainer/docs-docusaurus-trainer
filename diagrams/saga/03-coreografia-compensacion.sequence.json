@@ -1,0 +1,205 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Coreografía: la acreditación falla y se libera la reserva",
+    "output": "static/diagrams/saga/03-coreografia-compensacion.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "security": {
+          "label": "fallo / compensación"
+        },
+        "dashed": {
+          "label": "consumo desde Kafka"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": "red interbancaria simulada"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "transferencias-service",
+      "sublabel": "API · acreditar"
+    },
+    {
+      "id": "tt",
+      "type": "messagebus",
+      "label": "transferencias.eventos",
+      "sublabel": "tópico Kafka"
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "cuentas-service",
+      "sublabel": "saldos"
+    },
+    {
+      "id": "tc",
+      "type": "messagebus",
+      "label": "cuentas.eventos",
+      "sublabel": "tópico Kafka"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 300,
+      "label": "T1 · reservar fondos"
+    },
+    {
+      "from": 306,
+      "to": 500,
+      "label": "T2 rechazada → C1"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "transf",
+      "to": "tt",
+      "y": 160,
+      "label": "1 · TransferenciaSolicitada",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m2",
+      "from": "tt",
+      "to": "cuentas",
+      "y": 188,
+      "label": "2 · consume",
+      "variant": "dashed"
+    },
+    {
+      "id": "m3",
+      "from": "cuentas",
+      "to": "tc",
+      "y": 216,
+      "label": "3 · FondosReservados",
+      "variant": "emphasis",
+      "note": "saldo disponible → reservado"
+    },
+    {
+      "id": "m4",
+      "from": "tc",
+      "to": "transf",
+      "y": 260,
+      "label": "4 · consume",
+      "variant": "dashed"
+    },
+    {
+      "id": "m5",
+      "from": "transf",
+      "to": "red",
+      "y": 316,
+      "label": "5 · POST /creditos",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m6",
+      "from": "red",
+      "to": "transf",
+      "y": 344,
+      "label": "6 · 422 cuenta inexistente",
+      "variant": "security"
+    },
+    {
+      "id": "m7",
+      "from": "transf",
+      "to": "tt",
+      "y": 372,
+      "label": "7 · AcreditacionRechazada",
+      "variant": "security"
+    },
+    {
+      "id": "m8",
+      "from": "tt",
+      "to": "cuentas",
+      "y": 400,
+      "label": "8 · consume",
+      "variant": "dashed"
+    },
+    {
+      "id": "m9",
+      "from": "cuentas",
+      "to": "tc",
+      "y": 428,
+      "label": "9 · ReservaLiberada",
+      "variant": "security",
+      "note": "C1 · liberarReserva"
+    },
+    {
+      "id": "m10",
+      "from": "tc",
+      "to": "transf",
+      "y": 472,
+      "label": "10 · consume: COMPENSADA",
+      "variant": "dashed"
+    }
+  ],
+  "activations": [
+    {
+      "participant": "cuentas",
+      "from": 188,
+      "to": 222,
+      "type": "backend"
+    },
+    {
+      "participant": "transf",
+      "from": 260,
+      "to": 378,
+      "type": "backend"
+    },
+    {
+      "participant": "red",
+      "from": 316,
+      "to": 350,
+      "type": "external"
+    },
+    {
+      "participant": "cuentas",
+      "from": 400,
+      "to": 434,
+      "type": "backend"
+    },
+    {
+      "participant": "transf",
+      "from": 472,
+      "to": 494,
+      "type": "backend"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "Compensación",
+      "items": [
+        "El rechazo de red-pagos se convierte en un evento",
+        "cuentas-service decide por sí mismo liberar la reserva"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Dos tópicos",
+      "items": [
+        "transferencias.eventos: lo publica transferencias-service",
+        "cuentas.eventos: lo publica cuentas-service"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Externo",
+      "items": [
+        "red-pagos no ve Kafka: se le llama por REST dentro del paso acreditar"
+      ]
+    }
+  ]
+}

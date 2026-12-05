@@ -1,0 +1,173 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Coreografía: cada servicio reacciona al evento del otro",
+    "output": "static/diagrams/saga/03-coreografia-transferencia.architecture.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "messagebus": {
+          "label": "evento en un tópico de Kafka"
+        }
+      }
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Cliente",
+      "sublabel": "canal digital"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "transferencias-service",
+      "sublabel": "API · acreditar"
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": "red interbancaria simulada",
+      "explanation": "Simula la red que conecta con la entidad de la cuenta destino. No publica ni consume eventos de la saga: transferencias-service la llama por REST (POST /creditos) y ella acepta, rechaza (cuenta inexistente) o no responde a tiempo."
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "cuentas-service",
+      "sublabel": "reservar · confirmar · liberar"
+    },
+    {
+      "id": "ev1",
+      "type": "messagebus",
+      "label": "TransferenciaSolicitada",
+      "sublabel": "transferencias.eventos · {id, origen, destino, monto}",
+      "explanation": "Tópico transferencias.eventos, clave transferenciaId. Payload: mensajeId, transferenciaId, cuentaOrigen, cuentaDestino, monto."
+    },
+    {
+      "id": "ev2",
+      "type": "messagebus",
+      "label": "FondosReservados",
+      "sublabel": "cuentas.eventos · {id, origen, monto}",
+      "explanation": "Tópico cuentas.eventos, clave transferenciaId. Payload: mensajeId, transferenciaId, cuentaOrigen, monto."
+    },
+    {
+      "id": "ev3",
+      "type": "messagebus",
+      "label": "TransferenciaAcreditada",
+      "sublabel": "transferencias.eventos · {id, referenciaRed}",
+      "explanation": "Tópico transferencias.eventos, clave transferenciaId. Payload: mensajeId, transferenciaId, referenciaRed (comprobante que devolvió red-pagos)."
+    },
+    {
+      "id": "ev4",
+      "type": "messagebus",
+      "label": "DebitoConfirmado",
+      "sublabel": "cuentas.eventos · {id}",
+      "explanation": "Tópico cuentas.eventos, clave transferenciaId. Payload: mensajeId, transferenciaId."
+    }
+  ],
+  "connections": [
+    {
+      "id": "c1",
+      "from": "cliente",
+      "to": "transf",
+      "label": "1 · POST /transferencias",
+      "variant": "emphasis"
+    },
+    {
+      "id": "c2",
+      "from": "transf",
+      "to": "ev1",
+      "label": "2 · publica",
+      "variant": "emphasis"
+    },
+    {
+      "id": "c3",
+      "from": "ev1",
+      "to": "cuentas",
+      "label": "3 · reservarFondos",
+      "variant": "dashed"
+    },
+    {
+      "id": "c4",
+      "from": "cuentas",
+      "to": "ev2",
+      "label": "4 · publica",
+      "variant": "emphasis"
+    },
+    {
+      "id": "c5",
+      "from": "ev2",
+      "to": "transf",
+      "label": "5 · acreditar",
+      "variant": "dashed"
+    },
+    {
+      "id": "c6",
+      "from": "transf",
+      "to": "red",
+      "label": "6 · POST /creditos",
+      "variant": "emphasis"
+    },
+    {
+      "id": "c7",
+      "from": "transf",
+      "to": "ev3",
+      "label": "7 · publica",
+      "variant": "emphasis"
+    },
+    {
+      "id": "c8",
+      "from": "ev3",
+      "to": "cuentas",
+      "label": "8 · confirmarDebito",
+      "variant": "dashed"
+    },
+    {
+      "id": "c9",
+      "from": "cuentas",
+      "to": "ev4",
+      "label": "9 · publica",
+      "variant": "emphasis"
+    },
+    {
+      "id": "c10",
+      "from": "ev4",
+      "to": "transf",
+      "label": "10 · COMPLETADA",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Sin coordinador",
+      "items": [
+        "Cada servicio sabe a qué evento reaccionar",
+        "El flujo completo está repartido entre los dos servicios"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Lectura",
+      "items": [
+        "Cada caja naranja es un evento: nombre, payload y tópico",
+        "Sigue 1 → 10: reservar, acreditar en red-pagos, confirmar"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Si red-pagos rechaza en 6",
+      "items": [
+        "transferencias publica AcreditacionRechazada",
+        "cuentas reacciona con liberarReserva (compensación)"
+      ]
+    }
+  ]
+}

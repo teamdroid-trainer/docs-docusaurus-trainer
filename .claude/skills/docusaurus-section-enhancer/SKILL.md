@@ -1,15 +1,14 @@
 ---
-author: AI Documentation Skill
-dependencies:
-- docusaurus-pro-docs
-description: Advanced skill to enhance existing documentation sections
-  or generate new technical documentation using Docusaurus MDX best
-  practices, diagrams, code examples and architecture patterns.
 name: docusaurus-section-enhancer
-version: 3.2
+description: Rewrites an existing Docusaurus documentation section, or creates a new section for a topic, so it is visual-first, didactic and implementation-ready (interactive Archify diagrams, Concept/Implementation tabs, admonitions instead of blockquotes, runnable code and config). Use when asked to improve, enhance, restructure, expand or create a docs page, chapter or section in this repository. Builds on the docusaurus-pro-docs skill.
+author: AI Documentation Skill
+version: 3.3
+dependencies:
+  - docusaurus-pro-docs
+  - docusaurus-diagrams
 ---
 
-# Docusaurus Documentation Enhancer Skill (v3.2)
+# Docusaurus Documentation Enhancer Skill (v3.3)
 
 This skill can perform **two types of tasks**:
 
@@ -82,9 +81,8 @@ The skill will:
 
 # Mandatory Dependency
 
-This skill MUST use the capabilities defined in:
-
-    @docusaurus-pro-docs
+This skill MUST use the capabilities defined in the `docusaurus-pro-docs`
+skill (`../docusaurus-pro-docs/SKILL.md`). Read it first.
 
 Use it to generate:
 
@@ -130,7 +128,7 @@ Use **Docusaurus admonitions** instead of Markdown quote blocks.
 
 ✅ Always use **Docusaurus admonitions**:
 
-``` md
+```md
 :::tip Insight
 impactful phrase
 :::
@@ -138,7 +136,7 @@ impactful phrase
 
 Example:
 
-``` md
+```md
 :::tip API Improvement
 The best API documentation is the one you never have to write manually.
 :::
@@ -146,7 +144,7 @@ The best API documentation is the one you never have to write manually.
 
 Example:
 
-``` md
+```md
 :::info Architecture Principle
 A well-designed architecture does not just scale systems — it scales teams.
 :::
@@ -214,18 +212,19 @@ Include:
 -   flow diagrams
 -   component diagrams
 
-Prefer **Mermaid diagrams**.
+Build every diagram with **Archify** through the `docusaurus-diagrams` skill
+(`.claude/skills/docusaurus-diagrams/SKILL.md`): scaffold, author, build, embed.
+Never add new Mermaid diagrams. When you enhance a section that still has
+Mermaid, migrate those diagrams to Archify as part of the enhancement.
 
-Example:
+A concept usually reads best with two or three complementary diagrams, for
+example architecture (the parts), sequence (happy and failure paths) and
+lifecycle (the states):
 
-``` mermaid
-sequenceDiagram
-Client->>API: Request
-API->>Service: Process
-Service->>Database: Query
-Database-->>Service: Result
-Service-->>API: Response
-API-->>Client: Data
+```mdx
+<ArchifyDiagram id="saga/03-orquestacion-transferencia.architecture" minHeight={560} />
+<ArchifyDiagram id="saga/03-orquestacion-compensacion.sequence" minHeight={520} />
+<ArchifyDiagram id="saga/01-estados-saga.lifecycle" minHeight={520} />
 ```
 
 ------------------------------------------------------------------------
@@ -238,7 +237,7 @@ Use admonitions to highlight important concepts.
 
 Example:
 
-``` md
+```md
 :::tip Key Insight
 Well-documented architectures can reduce onboarding time by **up to 50%**.
 :::
@@ -260,7 +259,7 @@ Use tabs to compare concept vs implementation.
 
 Example:
 
-``` mdx
+```mdx
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
@@ -301,7 +300,7 @@ documentation**.
 
 # Code Example
 
-``` java
+```java
 @RestController
 @RequestMapping("/auth")
 public class AuthController {
@@ -320,12 +319,12 @@ public class AuthController {
 
 Request:
 
-``` http
+```http
 POST /auth/login
 Content-Type: application/json
 ```
 
-``` json
+```json
 {
   "username": "user",
   "password": "password"
@@ -334,7 +333,7 @@ Content-Type: application/json
 
 Response:
 
-``` json
+```json
 {
   "token": "jwt-token"
 }
@@ -344,7 +343,7 @@ Response:
 
 # Configuration Example
 
-``` yaml
+```yaml
 quarkus:
   http:
     port: 8080
@@ -352,7 +351,7 @@ quarkus:
 
 Example Kubernetes snippet:
 
-``` yaml
+```yaml
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -363,11 +362,12 @@ metadata:
 
 # Event Driven Architecture Example
 
-``` mermaid
-graph LR
-OrderService --> Kafka
-Kafka --> PaymentService
-Kafka --> NotificationService
+An event flow is an Archify `architecture` (services and topics) or `dataflow`
+(events reaching consumers) diagram. Reference page:
+`docs/backend-java-quarkus/09-patron-saga/02-coreografia-orquestacion.mdx`.
+
+```mdx
+<ArchifyDiagram id="saga/03-coreografia-transferencia.architecture" />
 ```
 
 ------------------------------------------------------------------------
@@ -399,7 +399,7 @@ When the skill is invoked:
 
 3.  Begin with a **visually engaging section**.
 
-4.  Add diagrams where useful.
+4.  Add Archify diagrams where useful (`docusaurus-diagrams` skill).
 
 5.  Include implementation artifacts when relevant.
 
@@ -407,6 +407,13 @@ When the skill is invoked:
     `docusaurus-pro-docs`.
 
 ------------------------------------------------------------------------
+
+# Invocation
+
+Agents that support skills activate this one automatically from a natural
+request, for example "improve the Kafka section in docs/backend-java-quarkus"
+or "create a page about the Outbox pattern". The explicit forms below also
+work.
 
 # Example Invocation --- Improve Existing Section
 

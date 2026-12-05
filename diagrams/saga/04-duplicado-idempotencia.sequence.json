@@ -1,0 +1,163 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "El mismo comando llega dos veces: Redis evita acreditar dos veces",
+    "output": "static/diagrams/saga/04-duplicado-idempotencia.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "security": {
+          "label": "fallo"
+        },
+        "dashed": {
+          "label": "mensaje asíncrono"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "kafka",
+      "type": "messagebus",
+      "label": "Kafka",
+      "sublabel": "transferencias.comandos"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "transferencias-service",
+      "sublabel": "acreditar"
+    },
+    {
+      "id": "redis",
+      "type": "database",
+      "label": "Redis",
+      "sublabel": "procesado:{mensajeId}"
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": "red interbancaria simulada"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 361,
+      "label": "Primera entrega"
+    },
+    {
+      "from": 385,
+      "to": 501,
+      "label": "Kafka entrega de nuevo el mismo mensaje"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "kafka",
+      "to": "transf",
+      "y": 160,
+      "label": "1 · Acreditar · mensajeId m-81",
+      "variant": "dashed"
+    },
+    {
+      "id": "m2",
+      "from": "transf",
+      "to": "redis",
+      "y": 188,
+      "label": "2 · ¿existe procesado:m-81?"
+    },
+    {
+      "id": "m3",
+      "from": "redis",
+      "to": "transf",
+      "y": 216,
+      "label": "3 · no",
+      "variant": "return"
+    },
+    {
+      "id": "m4",
+      "from": "transf",
+      "to": "red",
+      "y": 244,
+      "label": "4 · POST /creditos 100",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m5",
+      "from": "red",
+      "to": "transf",
+      "y": 272,
+      "label": "5 · 201 acreditado",
+      "variant": "return"
+    },
+    {
+      "id": "m6",
+      "from": "transf",
+      "to": "redis",
+      "y": 300,
+      "label": "6 · guarda procesado:m-81 (24 h)"
+    },
+    {
+      "id": "m7",
+      "from": "transf",
+      "to": "kafka",
+      "y": 328,
+      "label": "7 · confirma offset (no llega)",
+      "variant": "security",
+      "note": "el servicio se reinicia antes de confirmar"
+    },
+    {
+      "id": "m8",
+      "from": "kafka",
+      "to": "transf",
+      "y": 395,
+      "label": "8 · Acreditar · mensajeId m-81",
+      "variant": "dashed"
+    },
+    {
+      "id": "m9",
+      "from": "transf",
+      "to": "redis",
+      "y": 423,
+      "label": "9 · ¿existe procesado:m-81?"
+    },
+    {
+      "id": "m10",
+      "from": "redis",
+      "to": "transf",
+      "y": 451,
+      "label": "10 · sí",
+      "variant": "return",
+      "note": "duplicado: no llama a red-pagos"
+    },
+    {
+      "id": "m11",
+      "from": "transf",
+      "to": "kafka",
+      "y": 495,
+      "label": "11 · confirma offset"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "Sin este control",
+      "items": [
+        "El paso 4 se repetiría: el destino recibiría 200 en vez de 100"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Idempotente",
+      "items": [
+        "Procesar el mismo mensaje una o diez veces deja el mismo resultado",
+        "La clave es el mensajeId, no el contenido"
+      ]
+    }
+  ]
+}

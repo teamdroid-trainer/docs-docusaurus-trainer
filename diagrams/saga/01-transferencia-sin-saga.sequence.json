@@ -1,0 +1,173 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Transferencia sin saga: el débito queda huérfano",
+    "output": "static/diagrams/saga/01-transferencia-sin-saga.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "security": {
+          "label": "fallo"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Cliente",
+      "sublabel": "canal digital"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "transferencias-service",
+      "sublabel": "Quarkus"
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": "red interbancaria simulada"
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "cuentas-service",
+      "sublabel": "Quarkus"
+    },
+    {
+      "id": "dbc",
+      "type": "database",
+      "label": "BD cuentas",
+      "sublabel": "PostgreSQL"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 300,
+      "label": "Paso 1 confirmado"
+    },
+    {
+      "from": 306,
+      "to": 390,
+      "label": "Paso 2 falla"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "cliente",
+      "to": "transf",
+      "y": 160,
+      "label": "1 · POST /transferencias",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m2",
+      "from": "transf",
+      "to": "cuentas",
+      "y": 188,
+      "label": "2 · debitar 100",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m3",
+      "from": "cuentas",
+      "to": "dbc",
+      "y": 216,
+      "label": "3 · UPDATE saldo + COMMIT",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m4",
+      "from": "dbc",
+      "to": "cuentas",
+      "y": 244,
+      "label": "4 · OK",
+      "variant": "return",
+      "note": "el débito ya es definitivo en la BD de cuentas"
+    },
+    {
+      "id": "m5",
+      "from": "cuentas",
+      "to": "transf",
+      "y": 288,
+      "label": "5 · OK",
+      "variant": "return"
+    },
+    {
+      "id": "m6",
+      "from": "transf",
+      "to": "red",
+      "y": 316,
+      "label": "6 · POST /creditos",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m7",
+      "from": "red",
+      "to": "transf",
+      "y": 344,
+      "label": "7 · 422 cuenta inexistente",
+      "variant": "security"
+    },
+    {
+      "id": "m8",
+      "from": "transf",
+      "to": "cliente",
+      "y": 372,
+      "label": "8 · 500 Error",
+      "variant": "security",
+      "note": "el dinero salió y no llegó"
+    }
+  ],
+  "activations": [
+    {
+      "participant": "transf",
+      "from": 160,
+      "to": 378,
+      "type": "backend"
+    },
+    {
+      "participant": "cuentas",
+      "from": 188,
+      "to": 294,
+      "type": "backend"
+    },
+    {
+      "participant": "dbc",
+      "from": 216,
+      "to": 250,
+      "type": "database"
+    },
+    {
+      "participant": "red",
+      "from": 316,
+      "to": 350,
+      "type": "external"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "El problema",
+      "items": [
+        "BD cuentas confirma el débito en el paso 3",
+        "red-pagos rechaza el crédito en el paso 7: no hay transacción que abarque ambos"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Lo que necesitamos",
+      "items": [
+        "Que el paso 1 se pueda deshacer si el paso 2 falla",
+        "Eso es una compensación: la idea central de SAGA"
+      ]
+    }
+  ]
+}

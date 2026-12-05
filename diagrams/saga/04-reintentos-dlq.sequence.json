@@ -1,0 +1,104 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Reintentos y DLQ: un mensaje roto no detiene a los demás",
+    "output": "static/diagrams/saga/04-reintentos-dlq.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "security": {
+          "label": "fallo"
+        },
+        "dashed": {
+          "label": "mensaje asíncrono"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "topic",
+      "type": "messagebus",
+      "label": "cuentas.comandos",
+      "sublabel": "Kafka · partición 0"
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "cuentas-service",
+      "sublabel": "consumidor"
+    },
+    {
+      "id": "dlq",
+      "type": "messagebus",
+      "label": "cuentas.comandos.dlq",
+      "sublabel": "mensajes apartados"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 221,
+      "label": "Mensaje roto"
+    },
+    {
+      "from": 263,
+      "to": 307,
+      "label": "Siguiente mensaje"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "topic",
+      "to": "cuentas",
+      "y": 160,
+      "label": "1 · ReservarFondos (JSON inválido)",
+      "variant": "dashed",
+      "note": "intentos 1, 2 y 3: falla siempre igual"
+    },
+    {
+      "id": "m2",
+      "from": "cuentas",
+      "to": "dlq",
+      "y": 215,
+      "label": "2 · lo aparta a la DLQ",
+      "variant": "security"
+    },
+    {
+      "id": "m3",
+      "from": "topic",
+      "to": "cuentas",
+      "y": 273,
+      "label": "3 · siguiente mensaje",
+      "variant": "dashed"
+    },
+    {
+      "id": "m4",
+      "from": "cuentas",
+      "to": "topic",
+      "y": 301,
+      "label": "4 · confirma offset"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "Sin DLQ",
+      "items": [
+        "El consumidor reintenta el mismo mensaje para siempre",
+        "Los mensajes de atrás en la partición nunca se procesan"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Con DLQ",
+      "items": [
+        "Se reintenta unas pocas veces (fallos pasajeros)",
+        "Si sigue fallando, se aparta y alguien lo revisa"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,152 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Restate: workflow-manager invoca, Restate registra y llama al handler",
+    "output": "static/diagrams/saga/06-restate-arquitectura.architecture.html",
+    "locale": "es",
+    "quality_profile": "showcase"
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Cliente",
+      "sublabel": "canal digital"
+    },
+    {
+      "id": "wm",
+      "type": "backend",
+      "label": "workflow-manager",
+      "sublabel": "API REST · cliente del ingress",
+      "explanation": "Punto de entrada. Expone POST /transferencias y envía la invocación al ingress de Restate con una idempotency-key igual al transferenciaId. No ejecuta ningún paso."
+    },
+    {
+      "id": "restate",
+      "type": "cloud",
+      "label": "Restate Server",
+      "sublabel": "ingress + journal",
+      "explanation": "Recibe cada invocación, la registra en un journal y llama a tu servicio por HTTP. Si el servicio cae, vuelve a invocarlo y le entrega el journal para que no repita pasos ya hechos."
+    },
+    {
+      "id": "saga",
+      "type": "backend",
+      "label": "restate-service",
+      "sublabel": "handler TransferenciaSaga"
+    },
+    {
+      "id": "obj",
+      "type": "backend",
+      "label": "Objeto virtual Cuenta",
+      "sublabel": "clave = número de cuenta",
+      "explanation": "Una instancia lógica por cuenta. Restate ejecuta sus handlers de uno en uno por clave: dos transferencias sobre la misma cuenta nunca se pisan."
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "cuentas-service",
+      "sublabel": "REST"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "transferencias-service",
+      "sublabel": "REST · acreditar"
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": "red interbancaria simulada"
+    }
+  ],
+  "connections": [
+    {
+      "id": "r1",
+      "from": "cliente",
+      "to": "wm",
+      "label": "1 · POST /transferencias",
+      "variant": "emphasis"
+    },
+    {
+      "id": "r2",
+      "from": "wm",
+      "to": "restate",
+      "label": "2 · invoca TransferenciaSaga",
+      "variant": "emphasis"
+    },
+    {
+      "id": "r3",
+      "from": "wm",
+      "to": "cliente",
+      "label": "3 · 202 Accepted",
+      "variant": "dashed"
+    },
+    {
+      "id": "r4",
+      "from": "restate",
+      "to": "saga",
+      "label": "4 · ejecuta el handler",
+      "variant": "emphasis"
+    },
+    {
+      "id": "r5",
+      "from": "saga",
+      "to": "obj",
+      "label": "5 · reservar · 8 · confirmarDebito"
+    },
+    {
+      "id": "r5b",
+      "from": "obj",
+      "to": "cuentas",
+      "label": "reserva y confirma por REST"
+    },
+    {
+      "id": "r6",
+      "from": "saga",
+      "to": "transf",
+      "label": "6 · acreditar"
+    },
+    {
+      "id": "r7",
+      "from": "transf",
+      "to": "red",
+      "label": "7 · POST /creditos",
+      "variant": "emphasis"
+    },
+    {
+      "id": "rj",
+      "from": "saga",
+      "to": "restate",
+      "label": "anota cada paso en el journal",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "workflow-manager",
+      "items": [
+        "Único punto de entrada del cliente",
+        "Envía la invocación al ingress y responde 202"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "Objeto virtual",
+      "items": [
+        "Serializa las operaciones por cuenta sin locks propios"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Frente a Temporal",
+      "items": [
+        "Sin workers que consulten una cola: Restate llama a tu servicio por HTTP"
+      ]
+    }
+  ]
+}

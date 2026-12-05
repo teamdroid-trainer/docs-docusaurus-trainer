@@ -11,7 +11,7 @@ El agente:
 ### Ejemplo de invocación
 
 ```text
-Use skill: @docusaurus-section-enhancer
+Use skill: docusaurus-section-enhancer
 section: Authentication Flow
 content: The authentication service validates credentials and returns a token. (Opcional)
 ```
@@ -29,6 +29,6 @@ El agente:
 ### Ejemplo de invocación
 
 ```text
-Use skill: @docusaurus-section-enhancer
+Use skill: docusaurus-section-enhancer
 topic: Microservices Architecture with Kafka Event Streaming
 ```

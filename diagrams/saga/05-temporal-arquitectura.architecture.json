@@ -1,0 +1,155 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Temporal: workflow-manager inicia, el servidor recuerda, el worker ejecuta",
+    "output": "static/diagrams/saga/05-temporal-arquitectura.architecture.html",
+    "locale": "es",
+    "quality_profile": "showcase"
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Cliente",
+      "sublabel": "canal digital"
+    },
+    {
+      "id": "wm",
+      "type": "backend",
+      "label": "workflow-manager",
+      "sublabel": "API REST · WorkflowClient",
+      "explanation": "Punto de entrada. Expone POST /transferencias y GET /transferencias/{id}. No ejecuta ningún paso: pide a Temporal Server que inicie un workflow y, para el estado, le hace una query."
+    },
+    {
+      "id": "temporal",
+      "type": "cloud",
+      "label": "Temporal Server",
+      "sublabel": "historial de cada workflow",
+      "explanation": "Guarda el historial de cada ejecución: qué paso se pidió, cuál terminó y con qué resultado. No ejecuta tu código: deja tareas en una task queue para que un worker las tome."
+    },
+    {
+      "id": "ui",
+      "type": "frontend",
+      "label": "Temporal UI",
+      "sublabel": "historial y estado"
+    },
+    {
+      "id": "worker",
+      "type": "backend",
+      "label": "temporal-worker",
+      "sublabel": "workflow + activities",
+      "explanation": "Proceso Quarkus que ejecuta el código del workflow y de las activities. Si se cae, otro worker retoma el workflow reconstruyéndolo desde el historial."
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "cuentas-service",
+      "sublabel": "REST"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "transferencias-service",
+      "sublabel": "REST · acreditar"
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": "red interbancaria simulada"
+    }
+  ],
+  "connections": [
+    {
+      "id": "t1",
+      "from": "cliente",
+      "to": "wm",
+      "label": "1 · POST /transferencias",
+      "variant": "emphasis"
+    },
+    {
+      "id": "t2",
+      "from": "wm",
+      "to": "temporal",
+      "label": "2 · inicia workflow",
+      "variant": "emphasis"
+    },
+    {
+      "id": "t3",
+      "from": "wm",
+      "to": "cliente",
+      "label": "3 · 202 Accepted",
+      "variant": "dashed"
+    },
+    {
+      "id": "t4",
+      "from": "temporal",
+      "to": "worker",
+      "label": "4 · entrega la tarea",
+      "variant": "emphasis"
+    },
+    {
+      "id": "t5",
+      "from": "worker",
+      "to": "cuentas",
+      "label": "5 · reservarFondos · 8 · confirmarDebito",
+      "labelDx": -20
+    },
+    {
+      "id": "t6",
+      "from": "worker",
+      "to": "transf",
+      "label": "6 · acreditar"
+    },
+    {
+      "id": "t7",
+      "from": "transf",
+      "to": "red",
+      "label": "7 · POST /creditos",
+      "variant": "emphasis"
+    },
+    {
+      "id": "th",
+      "from": "worker",
+      "to": "temporal",
+      "label": "guarda el resultado de cada paso",
+      "variant": "dashed"
+    },
+    {
+      "id": "tui",
+      "from": "ui",
+      "to": "temporal",
+      "label": "consulta",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "workflow-manager",
+      "items": [
+        "Único punto de entrada del cliente",
+        "Inicia y consulta workflows; no ejecuta pasos"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "temporal-worker",
+      "items": [
+        "Ejecuta el workflow y sus activities (pasos 5-8)",
+        "Cada resultado queda en el historial del servidor"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Lo que ya no escribes",
+      "items": [
+        "Estado en Redis, recuperación tras reinicio, timeouts y reintentos por paso"
+      ]
+    }
+  ]
+}

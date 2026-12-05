@@ -1,0 +1,142 @@
+{
+  "saga/01-dos-fases-2pc.sequence": {
+    "title": "2PC: si el coordinador cae, las filas quedan bloqueadas",
+    "type": "sequence",
+    "src": "/diagrams/saga/01-dos-fases-2pc.sequence.html",
+    "sourceSha256": "a602926921d6a3b99206f033ae1db8d46347484fe3c1f1c2e30ff1c86396db20",
+    "archify": "3.3.4"
+  },
+  "saga/01-estados-saga.lifecycle": {
+    "title": "Estados de la saga de transferencia",
+    "type": "lifecycle",
+    "src": "/diagrams/saga/01-estados-saga.lifecycle.html",
+    "sourceSha256": "b3ebfa697084ffd4e46efae17d87a0d0479881aba9fa7ca0c7c17489dedcfe92",
+    "archify": "3.3.4"
+  },
+  "saga/01-saga-concepto.sequence": {
+    "title": "Saga: cada paso confirma solo y un fallo se compensa",
+    "type": "sequence",
+    "src": "/diagrams/saga/01-saga-concepto.sequence.html",
+    "sourceSha256": "c3a83d23c869373d416cddc3b51031e6a5af8032274485adb3bc876e8467480e",
+    "archify": "3.3.4"
+  },
+  "saga/01-transferencia-sin-saga.sequence": {
+    "title": "Transferencia sin saga: el débito queda huérfano",
+    "type": "sequence",
+    "src": "/diagrams/saga/01-transferencia-sin-saga.sequence.html",
+    "sourceSha256": "67a731256df28ff03b16f1bc24292600dd35e9d5ceb021bc2dc05f1daf36a227",
+    "archify": "3.3.4"
+  },
+  "saga/03-coreografia-compensacion.sequence": {
+    "title": "Coreografía: la acreditación falla y se libera la reserva",
+    "type": "sequence",
+    "src": "/diagrams/saga/03-coreografia-compensacion.sequence.html",
+    "sourceSha256": "f5a05ba1f9d4e8608c538d37f8945e03322cff3db5aab249ffb9d4fb78505eee",
+    "archify": "3.3.4"
+  },
+  "saga/03-coreografia-transferencia.architecture": {
+    "title": "Coreografía: cada servicio reacciona al evento del otro",
+    "type": "architecture",
+    "src": "/diagrams/saga/03-coreografia-transferencia.architecture.html",
+    "sourceSha256": "3fe5a8462f841f7575ea539b044c0bb2d23ae90cab9e7fcf587bab9c86253454",
+    "archify": "3.3.4"
+  },
+  "saga/03-ecommerce-coreografia.architecture": {
+    "title": "E-commerce coreografiado: pedido, stock, pago y envío",
+    "type": "architecture",
+    "src": "/diagrams/saga/03-ecommerce-coreografia.architecture.html",
+    "sourceSha256": "64091c8f341b4c2b32339c8174e12bba2fc678469d6053f5ed8eb0740ea9fe83",
+    "archify": "3.3.4"
+  },
+  "saga/03-ecommerce-orquestacion.architecture": {
+    "title": "E-commerce orquestado: un coordinador por pedido",
+    "type": "architecture",
+    "src": "/diagrams/saga/03-ecommerce-orquestacion.architecture.html",
+    "sourceSha256": "8c99a3ea981a31ac2315283c1ed16f73fa8210fe561aaf9516a174649b453ac9",
+    "archify": "3.3.4"
+  },
+  "saga/03-orquestacion-compensacion.sequence": {
+    "title": "Orquestador propio: fallo en la acreditación y compensación",
+    "type": "sequence",
+    "src": "/diagrams/saga/03-orquestacion-compensacion.sequence.html",
+    "sourceSha256": "3fa77d2623b8f7e80cf3e656b612b3d4adcb033e794f73ccb987e80e79c4b257",
+    "archify": "3.3.4"
+  },
+  "saga/03-orquestacion-transferencia.architecture": {
+    "title": "Orquestador propio: punto de entrada, comandos y estado en Redis",
+    "type": "architecture",
+    "src": "/diagrams/saga/03-orquestacion-transferencia.architecture.html",
+    "sourceSha256": "1382a737e81ddc757e85527d6a289a4d60d01eabcbdd210cb3a85d56be2b4886",
+    "archify": "3.3.4"
+  },
+  "saga/04-duplicado-idempotencia.sequence": {
+    "title": "El mismo comando llega dos veces: Redis evita acreditar dos veces",
+    "type": "sequence",
+    "src": "/diagrams/saga/04-duplicado-idempotencia.sequence.html",
+    "sourceSha256": "8f61af026a0ab0fe6a4d77731471885c56be051f65da1edb0965d8716f744476",
+    "archify": "3.3.4"
+  },
+  "saga/04-lra-servicio-caido.sequence": {
+    "title": "cuentas-service caído: LRA rechaza, Kafka espera",
+    "type": "sequence",
+    "src": "/diagrams/saga/04-lra-servicio-caido.sequence.html",
+    "sourceSha256": "3e1ca96c913e6bab88d03aa99bc1a112120468890109e7639744937bf8522379",
+    "archify": "3.3.4"
+  },
+  "saga/04-lra-transferencia.sequence": {
+    "title": "Quarkus LRA: el coordinador llama a las compensaciones por HTTP",
+    "type": "sequence",
+    "src": "/diagrams/saga/04-lra-transferencia.sequence.html",
+    "sourceSha256": "953c3b6cbae312c315efed52cd78bc816dac1566de1034ac299722bdddc8756d",
+    "archify": "3.3.4"
+  },
+  "saga/04-outbox.sequence": {
+    "title": "Con outbox: el evento se guarda junto al saldo y un relevo lo publica",
+    "type": "sequence",
+    "src": "/diagrams/saga/04-outbox.sequence.html",
+    "sourceSha256": "01af97a9fdd23df891abd812b6d3dc1feaa92a31399ed55d8312b4c2a11a244a",
+    "archify": "3.3.4"
+  },
+  "saga/04-reintentos-dlq.sequence": {
+    "title": "Reintentos y DLQ: un mensaje roto no detiene a los demás",
+    "type": "sequence",
+    "src": "/diagrams/saga/04-reintentos-dlq.sequence.html",
+    "sourceSha256": "5edbdd1d1d0c2681d13fcdfb8caa9cb22e512edb0609a33e0e9a6852f4f6e268",
+    "archify": "3.3.4"
+  },
+  "saga/04-sin-outbox-mensaje-perdido.sequence": {
+    "title": "Sin outbox: el saldo se guarda, el evento se pierde",
+    "type": "sequence",
+    "src": "/diagrams/saga/04-sin-outbox-mensaje-perdido.sequence.html",
+    "sourceSha256": "50f4c097b8f4d80d355d872e42fccea0d741f64b62984b502478f3cfea6b095f",
+    "archify": "3.3.4"
+  },
+  "saga/05-temporal-arquitectura.architecture": {
+    "title": "Temporal: workflow-manager inicia, el servidor recuerda, el worker ejecuta",
+    "type": "architecture",
+    "src": "/diagrams/saga/05-temporal-arquitectura.architecture.html",
+    "sourceSha256": "3d2c849978afd67ba8f5cf97b055a24a06704453ab77554caba262c2f5f54014",
+    "archify": "3.3.4"
+  },
+  "saga/05-temporal-replay.sequence": {
+    "title": "Ejecución durable: un worker cae y otro continúa sin repetir pasos",
+    "type": "sequence",
+    "src": "/diagrams/saga/05-temporal-replay.sequence.html",
+    "sourceSha256": "6ab5a0c1a21e25d26eb3dfefdab88fcbc70f3529da4c76f4da645e6c86987b36",
+    "archify": "3.3.4"
+  },
+  "saga/06-restate-arquitectura.architecture": {
+    "title": "Restate: workflow-manager invoca, Restate registra y llama al handler",
+    "type": "architecture",
+    "src": "/diagrams/saga/06-restate-arquitectura.architecture.html",
+    "sourceSha256": "cd0a31bdc27958f1c123df703d75808abd9f305345b5198b1b8875bb860f0f13",
+    "archify": "3.3.4"
+  },
+  "saga/06-restate-objeto-virtual.sequence": {
+    "title": "Objeto virtual: dos transferencias sobre la misma cuenta, una a la vez",
+    "type": "sequence",
+    "src": "/diagrams/saga/06-restate-objeto-virtual.sequence.html",
+    "sourceSha256": "af0dd9c08709b9fd408bff2659a4681ecd40889d8eb14fef908e98d5dd085390",
+    "archify": "3.3.4"
+  }
+}

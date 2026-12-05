@@ -1,0 +1,170 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Quarkus LRA: el coordinador llama a las compensaciones por HTTP",
+    "output": "static/diagrams/saga/04-lra-transferencia.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "security": {
+          "label": "cancelación / compensación"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Cliente",
+      "sublabel": "canal digital"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "transferencias-service",
+      "sublabel": "abre el LRA"
+    },
+    {
+      "id": "coord",
+      "type": "cloud",
+      "label": "Coordinador LRA",
+      "sublabel": "Narayana"
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "cuentas-service",
+      "sublabel": "participante"
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": "red interbancaria simulada"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 338,
+      "label": "Abrir el LRA y sumar participantes"
+    },
+    {
+      "from": 362,
+      "to": 533,
+      "label": "red-pagos rechaza: el coordinador compensa"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "cliente",
+      "to": "transf",
+      "y": 160,
+      "label": "1 · POST /transferencias",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m2",
+      "from": "transf",
+      "to": "coord",
+      "y": 188,
+      "label": "2 · abre un LRA",
+      "note": "lo hace @LRA(REQUIRES_NEW)"
+    },
+    {
+      "id": "m3",
+      "from": "coord",
+      "to": "transf",
+      "y": 232,
+      "label": "3 · lraId",
+      "variant": "return"
+    },
+    {
+      "id": "m4",
+      "from": "transf",
+      "to": "cuentas",
+      "y": 260,
+      "label": "4 · PUT /reservas + lraId",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m5",
+      "from": "cuentas",
+      "to": "coord",
+      "y": 288,
+      "label": "5 · me uno: compensa en /reservas/compensate",
+      "note": "lo hace @LRA(MANDATORY)"
+    },
+    {
+      "id": "m6",
+      "from": "cuentas",
+      "to": "transf",
+      "y": 332,
+      "label": "6 · 200 reservado",
+      "variant": "return"
+    },
+    {
+      "id": "m7",
+      "from": "transf",
+      "to": "red",
+      "y": 372,
+      "label": "7 · POST /creditos",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m8",
+      "from": "red",
+      "to": "transf",
+      "y": 400,
+      "label": "8 · 422 cuenta inexistente",
+      "variant": "security"
+    },
+    {
+      "id": "m9",
+      "from": "transf",
+      "to": "coord",
+      "y": 428,
+      "label": "9 · cancela el LRA",
+      "variant": "security",
+      "note": "el método respondió 409: 4xx cancela"
+    },
+    {
+      "id": "m10",
+      "from": "coord",
+      "to": "cuentas",
+      "y": 483,
+      "label": "10 · PUT /reservas/compensate",
+      "variant": "security",
+      "note": "@Compensate: liberarReserva"
+    },
+    {
+      "id": "m11",
+      "from": "transf",
+      "to": "cliente",
+      "y": 527,
+      "label": "11 · 409 transferencia rechazada",
+      "variant": "return"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Ventaja",
+      "items": [
+        "No escribes la máquina de estados: el coordinador recuerda quién participó y a quién compensar"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Precio",
+      "items": [
+        "Todo es HTTP síncrono: cuentas-service debe responder en 4 y en 10",
+        "El coordinador es una pieza más que operar"
+      ]
+    }
+  ]
+}

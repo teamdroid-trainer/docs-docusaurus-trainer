@@ -1,0 +1,127 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Sin outbox: el saldo se guarda, el evento se pierde",
+    "output": "static/diagrams/saga/04-sin-outbox-mensaje-perdido.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "security": {
+          "label": "fallo"
+        },
+        "dashed": {
+          "label": "mensaje asíncrono"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "orq",
+      "type": "backend",
+      "label": "orquestador-service",
+      "sublabel": "espera la respuesta"
+    },
+    {
+      "id": "kafka",
+      "type": "messagebus",
+      "label": "Kafka",
+      "sublabel": "cuentas.comandos · saga.respuestas"
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "cuentas-service",
+      "sublabel": "reservarFondos"
+    },
+    {
+      "id": "bd",
+      "type": "database",
+      "label": "BD cuentas",
+      "sublabel": "PostgreSQL"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 250,
+      "label": "Paso 1: guardar en la base de datos"
+    },
+    {
+      "from": 274,
+      "to": 372,
+      "label": "Paso 2: avisar por Kafka"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "orq",
+      "to": "kafka",
+      "y": 160,
+      "label": "1 · ReservarFondos",
+      "variant": "dashed"
+    },
+    {
+      "id": "m2",
+      "from": "kafka",
+      "to": "cuentas",
+      "y": 188,
+      "label": "2 · ReservarFondos",
+      "variant": "dashed"
+    },
+    {
+      "id": "m3",
+      "from": "cuentas",
+      "to": "bd",
+      "y": 216,
+      "label": "3 · reserva 100 + COMMIT",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m4",
+      "from": "bd",
+      "to": "cuentas",
+      "y": 244,
+      "label": "4 · OK: 100 reservados",
+      "variant": "return"
+    },
+    {
+      "id": "m5",
+      "from": "cuentas",
+      "to": "kafka",
+      "y": 284,
+      "label": "5 · FondosReservados (no sale)",
+      "variant": "security",
+      "note": "el proceso se cae justo antes de publicar"
+    },
+    {
+      "id": "m6",
+      "from": "kafka",
+      "to": "orq",
+      "y": 339,
+      "label": "6 · nunca llega nada",
+      "variant": "security",
+      "note": "la saga queda en INICIADA para siempre"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "El hueco",
+      "items": [
+        "El COMMIT en PostgreSQL y el envío a Kafka son dos operaciones separadas",
+        "Si el proceso muere entre las dos, la base dice una cosa y Kafka no sabe nada"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Consecuencia",
+      "items": [
+        "100 quedan reservados en la cuenta y nadie los libera"
+      ]
+    }
+  ]
+}

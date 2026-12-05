@@ -1,0 +1,338 @@
+---
+id: saga-temporal
+title: "4. Ejecución durable con Temporal"
+sidebar_label: "4. Ejecución durable: Temporal"
+description: "Ejecución durable y determinismo; la saga de transferencia como workflow de Temporal en Quarkus, con activities, la utilidad Saga, una query de estado y una señal de cancelación."
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Ejecución durable con Temporal
+
+En el orquestador propio escribimos a mano: estado en Redis, recuperación tras
+un reinicio, timeouts por paso, reintentos y reenvío de comandos. La
+**ejecución durable** mueve todo eso a una plataforma: escribimos la saga como
+código Java normal y la plataforma garantiza que **termina**, aunque el proceso
+se caiga a la mitad.
+
+## Qué es Temporal
+
+**Temporal** es una plataforma de código abierto de ejecución durable. Su
+promesa: una función que empieza, **termina**, aunque pasen horas, se caigan
+servidores o falle la red entre medio.
+
+Piensa en un videojuego que **guarda la partida después de cada paso**. Si se
+corta la luz, al volver no empiezas de cero: retomas en el último punto
+guardado. Temporal hace eso con tu código:
+
+1. Escribes la saga como un método Java normal: primero reservar, después acreditar, después confirmar. A ese método se le llama **workflow**.
+2. Cada paso que toca el mundo exterior (una llamada REST, una base de datos) se escribe aparte, como una **activity**.
+3. Cada vez que una activity termina, **Temporal Server** guarda en su base de datos qué paso fue y qué devolvió. Esa lista es el **historial**.
+4. Si el proceso que ejecutaba el workflow se cae, otro proceso lo retoma: vuelve a correr el método desde el principio, pero los pasos que ya están en el historial no se repiten; Temporal devuelve el resultado guardado.
+
+Lo que en la variante anterior era código nuestro (estado en Redis, timeouts,
+reintentos, retomar tras una caída) pasa a ser responsabilidad de Temporal.
+
+| Pieza | Qué es | En el laboratorio |
+|---|---|---|
+| **Temporal Server** | Servidor aparte que guarda el historial de cada workflow y reparte el trabajo. **No ejecuta tu código** | Contenedor `temporal` con PostgreSQL + Temporal UI |
+| **Workflow** | El método que describe el orden de los pasos y las compensaciones | `TransferenciaWorkflowImpl` |
+| **Activity** | Un paso con efectos: llamada REST, base de datos | `reservarFondos`, `acreditar`, `confirmarDebito`… |
+| **Worker** | Tu proceso Quarkus que ejecuta workflows y activities. Toma el trabajo de una *task queue* del servidor | `temporal-worker` |
+| **Cliente de Temporal** | Código que **inicia** un workflow o **consulta** su estado. No ejecuta pasos | `workflow-manager` |
+
+## La arquitectura
+
+<ArchifyDiagram id="saga/05-temporal-arquitectura.architecture" minHeight={640} />
+
+El cliente nunca habla con los servicios de negocio ni con Temporal: su único
+punto de entrada es **`workflow-manager`**, que expone `POST /transferencias`
+y `GET /transferencias/{id}`.
+
+| Paso | Qué ocurre |
+|---|---|
+| 1 | El cliente pide la transferencia a `workflow-manager` |
+| 2 | `workflow-manager` pide a Temporal Server iniciar el workflow `transferencia-<id>` |
+| 3 | Responde `202 Accepted` sin esperar: la transferencia sigue en segundo plano |
+| 4 | Temporal deja la tarea en la *task queue* `transferencias`; `temporal-worker` la toma y ejecuta el workflow |
+| 5 | Activity `reservarFondos` en `cuentas-service` |
+| 6-7 | Activity `acreditar` en `transferencias-service`, que llama a `red-pagos` |
+| 8 | Activity `confirmarDebito` en `cuentas-service` |
+
+Después de cada activity, el worker informa el resultado a Temporal Server
+(flecha punteada), que lo añade al historial. `GET /transferencias/{id}` en
+`workflow-manager` pregunta el estado al workflow con una *query*, y la
+Temporal UI muestra el historial completo.
+
+## Cómo sobrevive a una caída: el *replay*
+
+<ArchifyDiagram id="saga/05-temporal-replay.sequence" minHeight={560} />
+
+El servidor guarda cada evento (`ActivityCompleted`, con su resultado). Si el
+worker A cae, el worker B **vuelve a ejecutar el código del workflow desde el
+principio**; cuando llega a `reservarFondos`, Temporal no la llama de nuevo: le
+devuelve el resultado guardado. Así el código se reconstruye hasta el punto
+exacto donde se quedó.
+
+### Determinismo: la regla que hace posible el replay
+
+El replay solo funciona si el workflow toma **las mismas decisiones** cada vez
+que se ejecuta. Dentro del workflow:
+
+| No uses | Usa | Por qué |
+|---|---|---|
+| `LocalDateTime.now()` | `Workflow.currentTimeMillis()` | La hora cambia entre ejecuciones |
+| `UUID.randomUUID()`, `Random` | `Workflow.randomUUID()`, `Workflow.newRandom()` | El valor cambia en el replay |
+| `Thread.sleep(…)` | `Workflow.sleep(…)` | El temporizador debe ser durable |
+| Llamadas HTTP, JDBC, Kafka | Una **activity** | Los efectos van en activities, que se registran |
+| Hilos propios, `CompletableFuture` | `Async.function(…)`, `Promise` | El orden debe ser reproducible |
+
+:::warning Error típico
+Cambiar el orden de los pasos de un workflow con ejecuciones en curso rompe su
+replay (`NonDeterministicException`). Para cambiar un workflow en producción se
+usa *versioning* (`Workflow.getVersion`).
+:::
+
+## La saga de transferencia en Temporal
+
+<Tabs>
+<TabItem value="interfaces" label="Interfaces">
+
+```java title="temporal-worker · TransferenciaWorkflow.java"
+@WorkflowInterface
+public interface TransferenciaWorkflow {
+
+    @WorkflowMethod
+    EstadoSaga ejecutar(SolicitudTransferencia solicitud);
+
+    @QueryMethod      // GET del estado sin tocar la ejecución
+    EstadoSaga estado();
+
+    @SignalMethod     // mensaje externo que el workflow recibe en vivo
+    void cancelar(String motivo);
+}
+```
+
+```java title="temporal-worker · TransferenciaActivities.java"
+@ActivityInterface
+public interface TransferenciaActivities {
+    void reservarFondos(String transferenciaId, String cuenta, BigDecimal monto);
+    void liberarReserva(String transferenciaId);
+    void acreditar(String transferenciaId, String cuenta, BigDecimal monto);
+    void revertirAcreditacion(String transferenciaId);
+    void confirmarDebito(String transferenciaId);
+}
+```
+
+</TabItem>
+<TabItem value="workflow" label="Workflow con Saga">
+
+```java title="temporal-worker · TransferenciaWorkflowImpl.java"
+public class TransferenciaWorkflowImpl implements TransferenciaWorkflow {
+
+    private final TransferenciaActivities pasos = Workflow.newActivityStub(
+            TransferenciaActivities.class,
+            ActivityOptions.newBuilder()
+                    .setStartToCloseTimeout(Duration.ofSeconds(10))       // timeout por intento
+                    .setRetryOptions(RetryOptions.newBuilder()
+                            .setMaximumAttempts(3)
+                            .setDoNotRetry(CuentaInexistenteException.class.getName())
+                            .build())
+                    .build());
+
+    private EstadoSaga estado = EstadoSaga.INICIADA;
+    private String motivoCancelacion;
+
+    @Override
+    public EstadoSaga ejecutar(SolicitudTransferencia s) {
+        Saga saga = new Saga(new Saga.Options.Builder().setParallelCompensation(false).build());
+        try {
+            saga.addCompensation(pasos::liberarReserva, s.transferenciaId());        // C1
+            pasos.reservarFondos(s.transferenciaId(), s.cuentaOrigen(), s.monto());  // T1
+            estado = EstadoSaga.FONDOS_RESERVADOS;
+            verificarCancelacion();
+
+            saga.addCompensation(pasos::revertirAcreditacion, s.transferenciaId()); // C2
+            pasos.acreditar(s.transferenciaId(), s.cuentaDestino(), s.monto());     // T2
+            estado = EstadoSaga.ACREDITADA;
+
+            pasos.confirmarDebito(s.transferenciaId());                              // T3
+            return estado = EstadoSaga.COMPLETADA;
+
+        } catch (TemporalFailure e) {      // falla de activity o cancelación
+            estado = EstadoSaga.COMPENSANDO;
+            saga.compensate();               // C2, C1: orden inverso
+            return estado = EstadoSaga.COMPENSADA;
+        }
+    }
+
+    private void verificarCancelacion() {
+        if (motivoCancelacion != null) {
+            throw ApplicationFailure.newNonRetryableFailure(motivoCancelacion, "TransferenciaCancelada");
+        }
+    }
+
+    @Override public EstadoSaga estado() { return estado; }
+
+    @Override public void cancelar(String motivo) { this.motivoCancelacion = motivo; }
+}
+```
+
+</TabItem>
+<TabItem value="activities" label="Activities">
+
+```java title="temporal-worker · TransferenciaActivitiesImpl.java"
+@ApplicationScoped
+public class TransferenciaActivitiesImpl implements TransferenciaActivities {
+
+    @Inject @RestClient CuentasClient cuentas;
+    @Inject @RestClient TransferenciasClient transferencias;
+
+    @Override
+    public void reservarFondos(String id, String cuenta, BigDecimal monto) {
+        cuentas.reservar(cuenta, new SolicitudReserva(id, monto));   // idempotente por id
+    }
+
+    @Override
+    public void liberarReserva(String id) {
+        cuentas.liberar(id);
+    }
+
+    @Override
+    public void acreditar(String id, String cuenta, BigDecimal monto) {
+        // transferencias-service llama a red-pagos (POST /creditos).
+        // Un 422 se convierte en una falla no reintentable: dispara la compensación.
+        transferencias.acreditar(id, new SolicitudCredito(cuenta, monto));
+    }
+
+    // revertirAcreditacion y confirmarDebito: igual, por REST
+}
+```
+
+</TabItem>
+<TabItem value="cliente" label="workflow-manager">
+
+```java title="workflow-manager · TransferenciasResource.java"
+@Path("/transferencias")
+public class TransferenciasResource {
+
+    @Inject WorkflowClient temporal;   // cliente de Temporal: inicia y consulta, no ejecuta pasos
+
+    @POST
+    public Response crear(SolicitudTransferencia s) {                      // 1
+        TransferenciaWorkflow wf = temporal.newWorkflowStub(TransferenciaWorkflow.class,
+                WorkflowOptions.newBuilder()
+                        .setTaskQueue("transferencias")                     // la cola que escucha temporal-worker
+                        .setWorkflowId(idWorkflow(s.transferenciaId()))     // un workflow por transferencia
+                        .build());
+        WorkflowClient.start(wf::ejecutar, s);                              // 2 · no espera el resultado
+        return Response.accepted(new TransferenciaCreada(s.transferenciaId())).build(); // 3 · 202
+    }
+
+    @GET
+    @Path("/{id}")
+    public EstadoSaga estado(@PathParam("id") String id) {
+        return stub(id).estado();                                           // @QueryMethod
+    }
+
+    @POST
+    @Path("/{id}/cancelacion")
+    public Response cancelar(@PathParam("id") String id, String motivo) {
+        stub(id).cancelar(motivo);                                          // @SignalMethod
+        return Response.accepted().build();
+    }
+
+    private TransferenciaWorkflow stub(String id) {
+        return temporal.newWorkflowStub(TransferenciaWorkflow.class, idWorkflow(id));
+    }
+
+    private static String idWorkflow(String transferenciaId) {
+        return "transferencia-" + transferenciaId;
+    }
+}
+```
+
+Iniciar dos veces el mismo `workflowId` falla con
+`WorkflowExecutionAlreadyStarted`: un reintento del cliente no crea una
+segunda transferencia.
+
+</TabItem>
+<TabItem value="config" label="Configuración">
+
+```xml title="pom.xml"
+<dependency>
+    <groupId>io.quarkiverse.temporal</groupId>
+    <artifactId>quarkus-temporal</artifactId>
+</dependency>
+```
+
+```properties title="temporal-worker · application.properties"
+quarkus.temporal.connection.target=localhost:7233
+quarkus.temporal.worker.task-queue=transferencias
+quarkus.temporal.worker.workflow-classes[0]=saga.temporal.TransferenciaWorkflowImpl
+quarkus.temporal.worker.activity-classes[0]=saga.temporal.TransferenciaActivitiesImpl
+```
+
+```properties title="workflow-manager · application.properties"
+# solo cliente: este servicio no registra workflows ni activities
+quarkus.temporal.connection.target=localhost:7233
+```
+
+`workflow-manager` y `temporal-worker` comparten la interfaz
+`TransferenciaWorkflow` (por ejemplo, en un módulo `saga-contratos`): el
+cliente necesita la interfaz, no la implementación.
+
+Las propiedades de workers pueden variar entre versiones de la extensión:
+confírmalas en la [guía de Quarkus Temporal](https://docs.quarkiverse.io/quarkus-temporal/dev/index.html).
+
+</TabItem>
+</Tabs>
+
+:::tip Registra la compensación antes del paso
+`addCompensation` va **antes** de llamar a la activity: si la activity llegó a
+ejecutarse pero su respuesta se perdió (timeout), igual queremos compensarla.
+Por eso `liberarReserva` debe ser idempotente: liberar algo que no existe no
+hace nada.
+:::
+
+### Lo que ya no escribimos
+
+| En el orquestador propio (días 4-6) | En Temporal |
+|---|---|
+| Estado de la saga en Redis | Historial del servidor |
+| Retomar sagas tras un reinicio | Replay automático en otro worker |
+| Timeout por paso | `setStartToCloseTimeout` |
+| Reintentos con backoff | `RetryOptions` |
+| Compensación en orden inverso | `Saga.compensate()` |
+| Endpoint de estado | `@QueryMethod` + Temporal UI |
+
+## E-commerce con Temporal
+
+El mismo esqueleto, con otros pasos:
+
+```java title="PedidoWorkflowImpl.java"
+@Override
+public EstadoPedido ejecutar(Pedido p) {
+    Saga saga = new Saga(new Saga.Options.Builder().build());
+    try {
+        saga.addCompensation(pasos::liberarStock, p.id());
+        pasos.reservarStock(p.id(), p.items());
+
+        saga.addCompensation(pasos::reembolsar, p.id());
+        pasos.cobrar(p.id(), p.total());          // la pasarela puede rechazar
+
+        pasos.programarEnvio(p.id(), p.direccion());  // último: se reintenta, no se compensa
+        return EstadoPedido.CONFIRMADO;
+    } catch (ActivityFailure e) {
+        saga.compensate();
+        return EstadoPedido.CANCELADO;
+    }
+}
+```
+
+:::info Diferencia práctica
+En e-commerce, `cobrar` llama a una pasarela externa que puede tardar
+minutos. Temporal lo resuelve con un timeout más largo en esa activity, sin
+cambiar el resto del workflow.
+:::
