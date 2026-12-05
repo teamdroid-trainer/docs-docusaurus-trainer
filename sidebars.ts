@@ -40,7 +40,7 @@ const sidebars: SidebarsConfig = {
     {
       type: 'category',
       label: 'Tema 1 - Fundamentos',
-      collapsed: false,
+      collapsed: true,
       items: [
         'backend-java-quarkus/fundamentos/java',
         'backend-java-quarkus/fundamentos/quarkus',

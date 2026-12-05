@@ -50,6 +50,12 @@ h1, h2, h3, h4, .hero__title {
   border-bottom: 1px solid rgba(0, 0, 0, 0.05);
 }
 
+/* backdrop-filter makes the navbar the containing block of the fixed mobile
+   menu, which then collapses to the navbar height and hides its items. */
+.navbar.navbar-sidebar--show {
+  backdrop-filter: none;
+}
+
 .navbar-sidebar {
   background-color: var(--ifm-background-color);
 }
