@@ -1,0 +1,93 @@
+---
+id: s03-punto-de-partida
+title: "1. Punto de partida de la sesión 3"
+sidebar_label: "1. Punto de partida"
+description: "Sesión 3 del laboratorio Saga: qué cambió desde la sesión 2, qué viene listo y qué se programa hoy, y la transferencia rechazada que deja fondos reservados para siempre."
+---
+
+# Punto de partida de la sesión 3
+
+La coreografía de la sesión 2 funciona mientras todo sale bien. Hoy aprende a
+**deshacer** lo hecho cuando red-pagos rechaza el crédito y a **resistir**
+mensajes repetidos, mensajes imposibles y un Kafka que no responde.
+
+<ArchifyDiagram id="saga-sesion-03/01-laboratorio.architecture" minHeight={560} />
+
+:::info Objetivo de la sesión
+Si la acreditación falla, los fondos reservados vuelven a la cuenta origen. Los
+mensajes repetidos no duplican efectos y los que no se pueden procesar quedan
+apartados.
+:::
+
+## Agenda de las 2 horas
+
+| Tiempo | Bloque | Página |
+|---|---|---|
+| 0:00 - 0:15 | Qué cambió desde la sesión 2 y demo de la reserva atascada | Esta página |
+| 0:15 - 0:35 | Outbox, compensación, idempotencia, reintentos y DLQ | [2. Compensación y robustez](./s03-compensacion-robustez) |
+| 0:35 - 1:45 | Live coding: 20 pasos en 6 bloques | [3. Live coding](./s03-live-coding-compensacion) |
+| 1:45 - 2:00 | Verificación final y lo que falta (sesión 4) | [3. Live coding](./s03-live-coding-compensacion#verificación-final) |
+
+## Interfaces del laboratorio
+
+Las mismas de la sesión 2. Hoy se usan más Kafka UI (tópicos `*.dlq`) y Redis
+Commander (mensajes procesados).
+
+| Interfaz | URL |
+|---|---|
+| Kafka UI | http://localhost:8091 |
+| Redis Commander | http://localhost:8092 |
+| Swagger de `accounts` | http://localhost:8081/swagger-ui |
+| Swagger de `transfers` | http://localhost:8082/swagger-ui |
+| Swagger de `red-pagos` | http://localhost:8090/swagger-ui |
+
+Kafka escucha en `localhost:9092`, Redis en `localhost:6379` y PostgreSQL en
+`localhost:5440`. Redis, como los demás, sale de una variable de entorno con
+valor local por defecto: `${REDIS_HOSTS:redis://localhost:6379}`.
+
+## Qué ya está construido
+
+Cada mecanismo nuevo se escribe una vez en vivo, en un servicio; en el otro
+viene listo para leerlo y compararlo.
+
+| Servicio | Listo desde el inicio | Se programa hoy |
+|---|---|---|
+| `transfers` | Estados `COMPENSATING` y `COMPENSATED` en el dominio, tabla y repositorio del outbox, consumidor idempotente con Redis, `CreditTransferService` en pasos transaccionales cortos | Relevo y publicador del outbox, compensación al rechazo, cierre `COMPENSATED`, reintentos y DLQ |
+| `accounts` | Outbox completo (tabla, publicador y relevo), consumidor armado por capas | Liberar la reserva (C1), idempotencia con Redis, reintentos y DLQ |
+| `red-pagos` | Todo: no cambia en el curso | — |
+
+Los dos servicios ya traen las dependencias `quarkus-scheduler` y
+`quarkus-redis-client` y la conexión a Redis en `application.properties`.
+
+## Demo: la reserva que nadie libera
+
+Es el final de la sesión 2. La saga reserva antes de acreditar, pero todavía no
+sabe deshacer la reserva.
+
+```http title="saga-infra/http/sesion-03.http"
+POST http://localhost:8082/transfers
+Content-Type: application/json
+
+{"sourceAccount": "001-0001", "targetAccount": "FAIL-002-1234567890", "amount": 50.00}
+```
+
+| Paso | Qué pasa | Dónde queda |
+|---|---|---|
+| 1 | `accounts` reserva los `50.00` | Reservado `50.00` en `001-0001` |
+| 2 | `transfers` llama a red-pagos y recibe `422 ACCOUNT_NOT_FOUND` | — |
+| 3 | El consumidor falla y Kafka lo descarta (`failure-strategy=ignore`) | Transferencia en `FUNDS_RESERVED` |
+| 4 | Nadie reacciona | Los `50.00` quedan reservados para siempre |
+
+:::warning Tres problemas más, menos visibles
+- `transfers` guarda la transferencia y publica en Kafka por separado: si Kafka
+  no responde, el evento se pierde o el `POST` falla.
+- Kafka entrega cada mensaje **al menos una vez**: un `TransferRequested`
+  repetido reservaría dos veces.
+- Un mensaje que falla se descarta en silencio.
+:::
+
+## Comprueba lo aprendido
+
+1. ¿Por qué la compensación de la reserva no es "borrar la reserva"?
+2. ¿Qué servicio tiene que avisar que la red rechazó el crédito, y a quién?
+3. Si `accounts` ya publica con outbox, ¿qué gana `transfers` al hacer lo mismo?

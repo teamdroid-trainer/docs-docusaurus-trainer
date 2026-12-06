@@ -1,0 +1,148 @@
+---
+id: s03-compensacion-robustez
+title: "2. Compensación, outbox, idempotencia y DLQ"
+sidebar_label: "2. Compensación y robustez"
+description: "Los conceptos que usa el live coding de la sesión 3: compensación por coreografía, patrón outbox con un relevo programado, consumidor idempotente con Redis, reintentos con espera creciente y tópicos DLQ."
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Compensación, outbox, idempotencia y DLQ
+
+La teoría está en [Outbox, idempotencia y LRA](../patron-saga/saga-garantias-lra).
+Esta página la baja al código del laboratorio: qué pieza la implementa y qué
+detalle de Quarkus hay que cuidar.
+
+## Compensación por coreografía
+
+Nadie dirige la compensación: cada servicio reacciona a un evento, igual que en
+el camino feliz. La red rechaza, `transfers` lo anuncia y `accounts` deshace su
+parte.
+
+| Evento | Lo publica | Reacción |
+|---|---|---|
+| `CreditRejected` | `transfers`, al recibir `422` de red-pagos | `accounts` ejecuta C1: libera la reserva |
+| `ReservationReleased` | `accounts`, al liberar | `transfers` cierra la saga en `COMPENSATED` |
+
+| Estado de `Transfer` | Significa |
+|---|---|
+| `FUNDS_RESERVED` | `accounts` reservó; falta acreditar |
+| `COMPENSATING` | La red rechazó; se espera la liberación de la reserva |
+| `COMPENSATED` | El dinero volvió al disponible: fin de la saga |
+
+:::tip Compensar no es borrar
+C1 no elimina la reserva: la pasa a `RELEASED` y devuelve el monto al
+disponible. Queda constancia de lo que pasó, igual que un contraasiento
+contable.
+:::
+
+### Rechazo de negocio y fallo técnico
+
+No todo fallo se compensa. Un `422` de red-pagos es una respuesta definitiva:
+reintentar da el mismo resultado. Un timeout o un error de conexión puede
+resolverse solo.
+
+<Tabs>
+<TabItem value="concepto" label="Concepto">
+
+| Fallo | Ejemplo | Qué se hace |
+|---|---|---|
+| Rechazo de negocio | `422 ACCOUNT_NOT_FOUND` | Compensar, sin reintentar |
+| Fallo técnico | Timeout, conexión rechazada | Reintentar; si persiste, DLQ |
+
+</TabItem>
+<TabItem value="codigo" label="Código">
+
+```java title="Solo el rechazo de negocio se compensa"
+credit = credit.onFailure(CreditRejectedException.class)
+        .recoverWithUni(e -> startCompensation(t.getId(), e.getMessage()));
+```
+
+Cualquier otra excepción sigue su camino hasta el consumidor, que la reintenta.
+
+</TabItem>
+</Tabs>
+
+## Outbox: el evento viaja con el cambio de estado
+
+<ArchifyDiagram id="saga-sesion-03/02-outbox-relevo.sequence" minHeight={520} />
+
+| Paso | Qué pasa |
+|---|---|
+| 1-2 | El caso de uso guarda el estado y una fila en `outbox_event` en la **misma** transacción |
+| 3 | Cada segundo, el relevo lee las filas pendientes, de la más vieja a la más nueva |
+| 4-5 | Las publica una detrás de otra con la clave `transferId` y espera el ack de Kafka |
+| 6 | Marca `published_at`; si Kafka no confirma, la transacción se deshace y la fila sigue pendiente |
+
+| Pieza | Para qué |
+|---|---|
+| `@Scheduled(every = "1s")` | El relevo es una tarea programada de `quarkus-scheduler` |
+| `concurrentExecution = SKIP` | Si una vuelta todavía no termina, la siguiente se salta: nunca hay dos relevos publicando a la vez |
+| `skipExecutionIf = ApplicationNotRunning.class` | No corre mientras la aplicación arranca, antes de que existan los canales de Kafka |
+| `@WithTransaction` | Lectura y marca de las filas en una transacción |
+| `transformToUniAndConcatenate` | Publica en orden: el segundo evento sale cuando Kafka confirmó el primero |
+
+:::warning Al menos una vez
+Si Kafka confirma y la transacción del relevo falla antes del commit, la fila
+sigue pendiente y el evento sale otra vez. El outbox garantiza que ningún evento
+se pierde, no que llegue una sola vez: eso lo resuelve el consumidor.
+:::
+
+## Consumidor robusto
+
+<ArchifyDiagram id="saga-sesion-03/02-consumidor-robusto.sequence" minHeight={600} />
+
+El consumidor arma el procesamiento por capas sobre un `Uni<Void>`. Cada capa
+envuelve a la anterior, y el orden importa.
+
+```java title="TransferEventsConsumer: las tres capas"
+Uni<Void> processing = react(event);          // reacción: comando al bus interno
+
+processing = processing                       // reintentos: adentro
+        .onFailure().retry().withBackOff(Duration.ofSeconds(1)).atMost(3);
+
+processing = onlyOnce(event, processing);     // idempotencia: afuera
+
+return processing;
+```
+
+### Idempotencia con Redis
+
+Cada evento trae un `messageId` único. Antes de procesar se pregunta a Redis si
+ya existe la clave; después de procesar se guarda con tiempo de vida.
+
+| Comando | Momento | Clave |
+|---|---|---|
+| `EXISTS` | Antes de procesar | `accounts:processed:<messageId>` |
+| `SETEX ... 86400` | Después de procesar bien | La misma, expira en 24 h (`idempotency.ttl`) |
+
+:::info Marcar después, no antes
+Si se marcara antes y el proceso fallara, el reintento encontraría la clave y
+el mensaje se perdería. Marcando después, un fallo deja el mensaje sin marcar y
+se puede volver a intentar.
+:::
+
+Los eventos de una transferencia comparten clave (`transferId`) y caen en la
+misma partición: llegan en orden y un consumidor los procesa de a uno. Por eso
+basta con consultar y marcar, sin bloqueos.
+
+### Reintentos y DLQ
+
+| Pieza | Configuración | Efecto |
+|---|---|---|
+| Reintentos | `retry().withBackOff(Duration.ofSeconds(1)).atMost(3)` | Un intento y tres reintentos, con espera creciente (1 s, 2 s, 4 s aproximados) |
+| Estrategia de fallo | `failure-strategy=dead-letter-queue` | Agotados los reintentos, el mensaje va a la DLQ y el consumidor sigue |
+| Tópico DLQ | `dead-letter-queue.topic=transfers.events.dlq` | Un tópico de mensajes apartados por cada tópico de entrada |
+| Serializador | `dead-letter-queue.value.serializer=...ObjectMapperSerializer` | El evento ya es un objeto Java: se vuelve a escribir como JSON |
+
+El mensaje apartado conserva su clave y lleva cabeceras con el motivo, por
+ejemplo `dead-letter-reason`. Se revisa en Kafka UI.
+
+## Comprueba lo aprendido
+
+1. ¿Por qué el relevo publica en orden y no todos los eventos a la vez?
+2. ¿Qué pasaría si la idempotencia fuera la capa de adentro y los reintentos la
+   de afuera?
+3. Una transferencia a `SLOW-002-1234567890` falla por timeout y el reintento
+   la completa. ¿Por qué ese reintento no acredita dos veces?

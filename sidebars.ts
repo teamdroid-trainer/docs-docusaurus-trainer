@@ -179,6 +179,16 @@ const sidebars: SidebarsConfig = {
         'backend-java-quarkus/saga-sesion-02/s02-live-coding-coreografia',
       ],
     },
+    {
+      type: 'category',
+      label: 'Tema 11 - Sesión 3: Compensación y robustez',
+      collapsed: true,
+      items: [
+        'backend-java-quarkus/saga-sesion-03/s03-punto-de-partida',
+        'backend-java-quarkus/saga-sesion-03/s03-compensacion-robustez',
+        'backend-java-quarkus/saga-sesion-03/s03-live-coding-compensacion',
+      ],
+    },
 
   ],
 };

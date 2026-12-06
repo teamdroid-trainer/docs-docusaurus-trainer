@@ -1,0 +1,146 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "El laboratorio de la sesión 3: outbox, Redis y tópicos DLQ",
+    "output": "static/diagrams/saga-sesion-03/01-laboratorio.architecture.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "messagebus": {
+          "label": "Kafka (tópicos)"
+        },
+        "database": {
+          "label": "PostgreSQL y Redis"
+        }
+      }
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Cliente",
+      "sublabel": "http/sesion-03.http"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "cja-msa-cr-transfers",
+      "sublabel": ":8082 · inicia y cierra la saga",
+      "explanation": "Guarda cada evento en su tabla outbox y un relevo lo publica. Si red-pagos rechaza, pasa a COMPENSATING y publica CreditRejected; con ReservationReleased termina COMPENSATED."
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "cja-msa-cr-accounts",
+      "sublabel": ":8081 · reserva y libera",
+      "explanation": "Reserva con TransferRequested, confirma con TransferCredited y libera la reserva (C1) con CreditRejected. Recuerda en Redis los mensajes ya procesados."
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": ":8090 · FAIL- responde 422"
+    },
+    {
+      "id": "kafka",
+      "type": "messagebus",
+      "label": "Kafka",
+      "sublabel": "*.events · *.events.dlq"
+    },
+    {
+      "id": "dbt",
+      "type": "database",
+      "label": "db_cr_transfers",
+      "sublabel": "transfer · outbox_event"
+    },
+    {
+      "id": "dbc",
+      "type": "database",
+      "label": "db_cr_accounts",
+      "sublabel": "account · reservation · outbox_event"
+    },
+    {
+      "id": "redis",
+      "type": "database",
+      "label": "Redis",
+      "sublabel": ":6379 · mensajes procesados"
+    }
+  ],
+  "connections": [
+    {
+      "id": "c1",
+      "from": "cliente",
+      "to": "transf",
+      "label": "POST /transfers",
+      "variant": "emphasis"
+    },
+    {
+      "id": "c2",
+      "from": "transf",
+      "to": "dbt",
+      "label": "estado + evento, una transacción"
+    },
+    {
+      "id": "c3",
+      "from": "cuentas",
+      "to": "dbc",
+      "label": "saldo + evento, una transacción"
+    },
+    {
+      "id": "c4",
+      "from": "transf",
+      "to": "red",
+      "label": "POST /credits"
+    },
+    {
+      "id": "c5",
+      "from": "transf",
+      "to": "kafka",
+      "label": "relevo y consumidor",
+      "variant": "dashed"
+    },
+    {
+      "id": "c6",
+      "from": "cuentas",
+      "to": "kafka",
+      "label": "relevo y consumidor",
+      "variant": "dashed"
+    },
+    {
+      "id": "c7",
+      "from": "transf",
+      "to": "redis",
+      "label": "transfers:processed:*"
+    },
+    {
+      "id": "c8",
+      "from": "cuentas",
+      "to": "redis",
+      "label": "accounts:processed:*"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Listo desde el inicio",
+      "items": [
+        "Outbox en accounts e idempotencia en transfers",
+        "Dependencias de Redis y del scheduler, estados de compensación"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "En vivo hoy",
+      "items": [
+        "Outbox en transfers e idempotencia en accounts",
+        "Compensación, reintentos y DLQ en los dos servicios"
+      ]
+    }
+  ]
+}
