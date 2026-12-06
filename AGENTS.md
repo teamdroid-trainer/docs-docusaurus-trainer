@@ -27,6 +27,7 @@ matches the task and follow it.
 | `docusaurus-section-enhancer` | Improving, restructuring or expanding an existing section, or creating a new didactic section for a topic. Depends on `docusaurus-pro-docs` and `docusaurus-diagrams`. | `.claude/skills/docusaurus-section-enhancer/SKILL.md` |
 | `docusaurus-diagrams` | Any diagram on the site: architecture, flow, sequence, states, schema, hierarchy, timings. Mandatory Archify pipeline and project conventions; replaces Mermaid. | `.claude/skills/docusaurus-diagrams/SKILL.md` |
 | `archify` | Authoring the Archify JSON itself (types, schemas, layout, repair). Vendored upstream v3.3.4; do not edit. | `.claude/skills/archify/SKILL.md` |
+| `saga-live-coding` | Preparing a code day (sesión 2-10) of the Saga lab: Quarkus services on `sessionN` branches with numbered `SESIÓN N · PASO M` comments, and the matching Docusaurus topic generated from those branches. | `.claude/skills/saga-live-coding/SKILL.md` |
 
 Each project skill folder also holds an `example.md` with sample requests.
 
