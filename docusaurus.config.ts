@@ -168,6 +168,7 @@ const config: Config = {
         'ruby',
         'csharp',
         'php',
+        'http',
       ],
     },
     mermaid: {

@@ -1,0 +1,129 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "El laboratorio de la sesión 2: tres servicios y la infraestructura en Docker",
+    "output": "static/diagrams/saga-sesion-02/01-laboratorio.architecture.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "messagebus": {
+          "label": "Kafka (tópicos)"
+        },
+        "database": {
+          "label": "PostgreSQL (una base por servicio)"
+        }
+      }
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Cliente",
+      "sublabel": "http/sesion-02.http"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "cja-msa-cr-transfers",
+      "sublabel": ":8082 · entrada de la saga",
+      "explanation": "Recibe POST /transfers, guarda la transferencia en su base y publica TransferRequested. Reacciona a FundsReserved llamando a red-pagos y a DebitConfirmed cerrando la saga."
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "cja-msa-cr-accounts",
+      "sublabel": ":8081 · saldos disponible y reservado",
+      "explanation": "Reacciona a TransferRequested reservando fondos y a TransferCredited confirmando el débito. Publica FundsReserved y DebitConfirmed."
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": ":8090 · externo, ya listo",
+      "explanation": "Simulador de la red interbancaria. Cuentas de otras instituciones: FAIL-... responde 422 y SLOW-... responde tarde. No cambia durante el curso."
+    },
+    {
+      "id": "kafka",
+      "type": "messagebus",
+      "label": "Kafka",
+      "sublabel": "transfers.events · accounts.events"
+    },
+    {
+      "id": "dbt",
+      "type": "database",
+      "label": "db_cr_transfers",
+      "sublabel": "PostgreSQL :5440"
+    },
+    {
+      "id": "dbc",
+      "type": "database",
+      "label": "db_cr_accounts",
+      "sublabel": "PostgreSQL :5440"
+    }
+  ],
+  "connections": [
+    {
+      "id": "c1",
+      "from": "cliente",
+      "to": "transf",
+      "label": "POST /transfers",
+      "variant": "emphasis"
+    },
+    {
+      "id": "c2",
+      "from": "transf",
+      "to": "dbt",
+      "label": "transfer"
+    },
+    {
+      "id": "c3",
+      "from": "cuentas",
+      "to": "dbc",
+      "label": "account · reservation"
+    },
+    {
+      "id": "c4",
+      "from": "transf",
+      "to": "red",
+      "label": "POST /credits"
+    },
+    {
+      "id": "c5",
+      "from": "transf",
+      "to": "kafka",
+      "label": "publica y escucha",
+      "variant": "dashed"
+    },
+    {
+      "id": "c6",
+      "from": "cuentas",
+      "to": "kafka",
+      "label": "publica y escucha",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Listo desde el inicio",
+      "items": [
+        "Infraestructura en Docker, dominio, persistencia, REST y red-pagos",
+        "La transferencia sin saga, para ver la inconsistencia"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "En vivo hoy",
+      "items": [
+        "Las flechas punteadas: eventos por Kafka y el bus interno",
+        "24 pasos en 5 bloques, siguiendo el flujo de la saga"
+      ]
+    }
+  ]
+}

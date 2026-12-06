@@ -1,4 +1,32 @@
 {
+  "saga-sesion-02/01-laboratorio.architecture": {
+    "title": "El laboratorio de la sesión 2: tres servicios y la infraestructura en Docker",
+    "type": "architecture",
+    "src": "/diagrams/saga-sesion-02/01-laboratorio.architecture.html",
+    "sourceSha256": "db211919775ad402df237dcd22ad652de07803af638055e0159138ceafe93286",
+    "archify": "3.3.4"
+  },
+  "saga-sesion-02/01-sin-saga.sequence": {
+    "title": "Transferencia sin saga: el débito queda y el crédito no",
+    "type": "sequence",
+    "src": "/diagrams/saga-sesion-02/01-sin-saga.sequence.html",
+    "sourceSha256": "c1c350ccfd2413b0f3adf0e3b75bdc50529894375a60326ebf4518e322718dd9",
+    "archify": "3.3.4"
+  },
+  "saga-sesion-02/02-bus-interno.sequence": {
+    "title": "Un paso por dentro: Kafka → bus interno → caso de uso",
+    "type": "sequence",
+    "src": "/diagrams/saga-sesion-02/02-bus-interno.sequence.html",
+    "sourceSha256": "5866f65c257f6157fc087c0ef0d36b5a245dd0008dd7167812417fadea0344df",
+    "archify": "3.3.4"
+  },
+  "saga-sesion-02/03-coreografia-pasos.sequence": {
+    "title": "Coreografía, camino feliz: qué bloque de pasos programa cada flecha",
+    "type": "sequence",
+    "src": "/diagrams/saga-sesion-02/03-coreografia-pasos.sequence.html",
+    "sourceSha256": "3617bc5adf9ef8e1599b8c9968ef507f369be9a97845ee6fa5cb6a88206721c2",
+    "archify": "3.3.4"
+  },
   "saga/01-dos-fases-2pc.sequence": {
     "title": "2PC: si el coordinador cae, las filas quedan bloqueadas",
     "type": "sequence",
