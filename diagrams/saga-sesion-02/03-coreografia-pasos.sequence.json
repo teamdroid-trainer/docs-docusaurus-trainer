@@ -1,0 +1,190 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Coreografía, camino feliz: qué bloque de pasos programa cada flecha",
+    "output": "static/diagrams/saga-sesion-02/03-coreografia-pasos.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "dashed": {
+          "label": "evento Kafka"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Cliente",
+      "sublabel": "http"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "transfers",
+      "sublabel": ":8082"
+    },
+    {
+      "id": "kafka",
+      "type": "messagebus",
+      "label": "Kafka",
+      "sublabel": "tópicos *.events"
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "accounts",
+      "sublabel": ":8081"
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": ":8090"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 210,
+      "label": "Bloque A · PASOS 1-4"
+    },
+    {
+      "from": 240,
+      "to": 311,
+      "label": "Bloque B · PASOS 5-11"
+    },
+    {
+      "from": 341,
+      "to": 473,
+      "label": "Bloque C · PASOS 12-16"
+    },
+    {
+      "from": 503,
+      "to": 563,
+      "label": "Bloque D · PASOS 17-20"
+    },
+    {
+      "from": 593,
+      "to": 625,
+      "label": "Bloque E · PASOS 21-24"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "cliente",
+      "to": "transf",
+      "y": 160,
+      "label": "1 · POST /transfers",
+      "variant": "emphasis",
+      "note": "202 · estado INITIATED"
+    },
+    {
+      "id": "m2",
+      "from": "transf",
+      "to": "kafka",
+      "y": 204,
+      "label": "2 · TransferRequested",
+      "variant": "dashed"
+    },
+    {
+      "id": "m3",
+      "from": "kafka",
+      "to": "cuentas",
+      "y": 250,
+      "label": "3 · TransferRequested",
+      "variant": "dashed",
+      "note": "reserva: disponible -100, reservado +100"
+    },
+    {
+      "id": "m4",
+      "from": "cuentas",
+      "to": "kafka",
+      "y": 305,
+      "label": "4 · FundsReserved",
+      "variant": "dashed"
+    },
+    {
+      "id": "m5",
+      "from": "kafka",
+      "to": "transf",
+      "y": 351,
+      "label": "5 · FundsReserved",
+      "variant": "dashed",
+      "note": "estado FUNDS_RESERVED"
+    },
+    {
+      "id": "m6",
+      "from": "transf",
+      "to": "red",
+      "y": 395,
+      "label": "6 · POST /credits",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m7",
+      "from": "red",
+      "to": "transf",
+      "y": 423,
+      "label": "7 · 201 networkReference",
+      "variant": "return",
+      "note": "estado CREDITED"
+    },
+    {
+      "id": "m8",
+      "from": "transf",
+      "to": "kafka",
+      "y": 467,
+      "label": "8 · TransferCredited",
+      "variant": "dashed"
+    },
+    {
+      "id": "m9",
+      "from": "kafka",
+      "to": "cuentas",
+      "y": 513,
+      "label": "9 · TransferCredited",
+      "variant": "dashed",
+      "note": "confirma: reservado -100"
+    },
+    {
+      "id": "m10",
+      "from": "cuentas",
+      "to": "kafka",
+      "y": 557,
+      "label": "10 · DebitConfirmed",
+      "variant": "dashed"
+    },
+    {
+      "id": "m11",
+      "from": "kafka",
+      "to": "transf",
+      "y": 603,
+      "label": "11 · DebitConfirmed",
+      "variant": "dashed",
+      "note": "estado COMPLETED"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Cómo leerlo",
+      "items": [
+        "Cada segmento es un bloque de pasos de la guía",
+        "Al terminar un bloque, la flecha siguiente ya se ve en Kafka UI"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Todavía no",
+      "items": [
+        "Si red-pagos rechaza en 6, nadie libera la reserva",
+        "Eso es la sesión 3: compensación, outbox e idempotencia"
+      ]
+    }
+  ]
+}

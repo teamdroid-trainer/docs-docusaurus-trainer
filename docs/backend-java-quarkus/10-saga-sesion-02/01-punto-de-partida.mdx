@@ -1,0 +1,142 @@
+---
+id: s02-punto-de-partida
+title: "1. Punto de partida del laboratorio"
+sidebar_label: "1. Punto de partida"
+description: "Sesión 2 del laboratorio Saga: infraestructura en Docker, arquitectura hexagonal de los servicios y la transferencia sin saga que muestra la inconsistencia."
+---
+
+# Punto de partida del laboratorio
+
+En la sesión 1 vimos la teoría. Hoy la saga de transferencia empieza a
+funcionar con **coreografía**: `accounts` y `transfers` se coordinan solo
+con eventos de Kafka, sin llamarse entre sí.
+
+<ArchifyDiagram id="saga-sesion-02/01-laboratorio.architecture" minHeight={560} />
+
+:::info Objetivo de la sesión
+Entender los dos microservicios y completar la transferencia por coreografía
+en el camino feliz: la saga termina en `COMPLETED` y los saldos quedan
+correctos.
+:::
+
+## Agenda de las 2 horas
+
+| Tiempo | Bloque | Página |
+|---|---|---|
+| 0:00 - 0:20 | Recorrido por el laboratorio y la arquitectura de los servicios | Esta página |
+| 0:20 - 0:30 | Demo: transferencia **sin** saga y su inconsistencia | Esta página |
+| 0:30 - 0:45 | Mutiny, bus interno y contratos de eventos | [2. Reactivo y bus interno](./s02-reactivo-bus-interno) |
+| 0:45 - 1:45 | Live coding: 24 pasos en 5 bloques | [3. Live coding](./s02-live-coding-coreografia) |
+| 1:45 - 2:00 | Verificación final y lo que falta (sesión 3) | [3. Live coding](./s02-live-coding-coreografia#verificación-final) |
+
+## Interfaces del laboratorio
+
+| Interfaz | URL |
+|---|---|
+| Kafka UI | http://localhost:8091 |
+| Redis Commander | http://localhost:8092 |
+| Jaeger | http://localhost:16686 |
+| Swagger de `accounts` | http://localhost:8081/swagger-ui |
+| Swagger de `transfers` | http://localhost:8082/swagger-ui |
+| Swagger de `red-pagos` | http://localhost:8090/swagger-ui |
+
+Kafka escucha en `localhost:9092`, Redis en `localhost:6379` y PostgreSQL en
+`localhost:5440`.
+
+:::tip Listo para cualquier infraestructura
+Ningún servicio tiene una URL fija: todo sale de variables de entorno con un
+valor local por defecto (`${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}`). Para
+usar un Kafka, PostgreSQL o Redis externo no se toca el código, solo las
+variables. Con una base real, además `DB_SCHEMA_STRATEGY=none`.
+:::
+
+## La arquitectura de cada servicio
+
+Hexagonal, igual que en las sesiones anteriores. Las dependencias apuntan hacia
+adentro y una prueba de ArchUnit hace fallar el build si alguien rompe la regla.
+
+```text title="cja-msa-cr-accounts · src/main/java/cja/msa/cr/accounts"
+domain/
+  model/            Account, Reservation, ReservationStatus   (Java puro, sin Quarkus)
+  exception/        InsufficientFundsException, ...
+application/
+  port/in/          casos de uso: QueryAccountUseCase, ReserveFundsUseCase, ...
+  port/out/         AccountRepository, ReservationRepository, AccountEventPublisher
+  service/          implementación de los casos de uso
+infrastructure/
+  adapters/in/      rest/ · kafka/ · eventbus/
+  adapters/out/     persistence/ (Hibernate Reactive) · kafka/
+  contract/         TransferEvent, AccountEvent: el JSON de los tópicos
+```
+
+| Regla | Cómo se cumple |
+|---|---|
+| El dominio no conoce frameworks | `HexagonalArchitectureTest` prohíbe `io.quarkus`, `jakarta`, Kafka y Hibernate en `domain` |
+| La aplicación no conoce adaptadores | La misma prueba prohíbe `infrastructure`, Kafka, Vert.x y JPA en `application` |
+| Los adaptadores de entrada no llaman al caso de uso | Envían un comando por el bus interno (página 2) |
+| Cada servicio es dueño de su contrato | `infrastructure/contract` se copia en ambos servicios; no hay librería compartida |
+
+## Qué ya está construido
+
+| Servicio | Listo desde el inicio | Se programa hoy |
+|---|---|---|
+| `accounts` | Dominio `Account`/`Reservation`, persistencia, `GET /accounts`, débito directo, contratos, cuentas de ejemplo | Publicador Kafka, `ReservarFondos`, `ConfirmarDebito`, bus interno, consumidor |
+| `transfers` | Dominio `Transfer` con sus estados, persistencia, `POST/GET /transfers`, clientes REST de red-pagos y cuentas, transferencia sin saga | Publicador Kafka, `AcreditarTransferencia`, `CompletarTransferencia`, bus interno, consumidor |
+| `red-pagos` | Todo: no cambia en el curso | — |
+
+Cuentas de ejemplo (`import.sql`, se recargan en cada arranque):
+
+| Cuenta | Titular | Disponible |
+|---|---|---|
+| `001-0001` | Ana Pérez | 1000.00 |
+| `001-0002` | Luis Gómez | 500.00 |
+| `001-0003` | María Torres | 50.00 |
+
+Las cuentas destino son de **otras instituciones**: `red-pagos` es la red
+interbancaria y no procesa cuentas de la institución que origina. Su formato es
+`<institución>-<cuenta>`, con un código de 3 dígitos y una cuenta de 10 dígitos.
+Los prefijos `FAIL-` y `SLOW-` delante de la cuenta provocan los fallos de la demo.
+
+| Cuenta destino | Respuesta de `red-pagos` |
+|---|---|
+| `002-1234567890` (cualquier otra válida) | `201`, crédito aceptado con `networkReference` |
+| `FAIL-002-1234567890` | `422 ACCOUNT_NOT_FOUND`: la cuenta no existe |
+| `SLOW-002-1234567890` | Responde a los 10 s; `transfers` corta a los 3 s con `504 PAYMENT_NETWORK_TIMEOUT` |
+| `001-…` | `422 SAME_INSTITUTION`: es de la institución que origina |
+
+## Demo: la transferencia sin saga
+
+Antes de escribir la saga, veamos por qué hace falta. `POST
+/transfers/without-saga` hace lo que haría un monolito, pero sobre dos
+servicios: debita y luego acredita.
+
+<ArchifyDiagram id="saga-sesion-02/01-sin-saga.sequence" minHeight={520} />
+
+| Paso | Qué pasa | Dónde queda confirmado |
+|---|---|---|
+| 1 | El cliente pide 200 de `001-0002` a `FAIL-002-1234567890` | — |
+| 2-3 | `accounts` debita los 200 de inmediato | Base de `accounts`: definitivo |
+| 4-5 | `red-pagos` rechaza: la cuenta destino no existe | — |
+| 6 | La transferencia termina `FAILED` | Base de `transfers` |
+
+```http title="saga-infra/http/sesion-02.http"
+POST http://localhost:8082/transfers/without-saga
+Content-Type: application/json
+
+{"sourceAccount": "001-0002", "targetAccount": "FAIL-002-1234567890", "amount": 200.00}
+```
+
+Después, `GET http://localhost:8081/accounts/001-0002` muestra disponible
+`300.00`: el cliente perdió 200 que no llegaron a ningún lado.
+
+:::warning La inconsistencia
+Cada base confirmó por su cuenta. No hay una transacción que abarque las dos ni
+un paso que devuelva el dinero. La saga lo resuelve con dos ideas: **reservar**
+en lugar de debitar y **compensar** (liberar la reserva) si la red rechaza.
+:::
+
+## Comprueba lo aprendido
+
+1. ¿Por qué `red-pagos` no publica ni consume eventos?
+2. ¿Qué cambiarías para apuntar `accounts` a un Kafka externo?
+3. En la demo sin saga, ¿qué servicio tendría que devolver el dinero y por qué no lo hace?

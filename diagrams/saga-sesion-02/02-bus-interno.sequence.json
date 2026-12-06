@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Un paso por dentro: Kafka → bus interno → caso de uso",
+    "output": "static/diagrams/saga-sesion-02/02-bus-interno.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "dashed": {
+          "label": "mensaje Kafka"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "kafka",
+      "type": "messagebus",
+      "label": "Kafka",
+      "sublabel": "tópicos *.events"
+    },
+    {
+      "id": "consumer",
+      "type": "backend",
+      "label": "TransferEventsConsumer",
+      "sublabel": "adaptador de entrada Kafka"
+    },
+    {
+      "id": "bus",
+      "type": "backend",
+      "label": "AccountEventBusAdapter",
+      "sublabel": "accounts.reserve-funds"
+    },
+    {
+      "id": "caso",
+      "type": "backend",
+      "label": "ReserveFundsService",
+      "sublabel": "caso de uso T1"
+    },
+    {
+      "id": "bd",
+      "type": "database",
+      "label": "PostgreSQL",
+      "sublabel": "db_cr_accounts"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 238,
+      "label": "Entrada: evento a comando"
+    },
+    {
+      "from": 262,
+      "to": 338,
+      "label": "Caso de uso: una transacción local"
+    },
+    {
+      "from": 362,
+      "to": 461,
+      "label": "Respuesta"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "kafka",
+      "to": "consumer",
+      "y": 160,
+      "label": "1 · TransferRequested",
+      "variant": "dashed"
+    },
+    {
+      "id": "m2",
+      "from": "consumer",
+      "to": "bus",
+      "y": 188,
+      "label": "2 · request(address, Command)",
+      "variant": "emphasis",
+      "note": "EventBus de Vert.x: request/reply"
+    },
+    {
+      "id": "m3",
+      "from": "bus",
+      "to": "caso",
+      "y": 232,
+      "label": "3 · reserve(command)"
+    },
+    {
+      "id": "m4",
+      "from": "caso",
+      "to": "bd",
+      "y": 272,
+      "label": "4 · reservar y guardar cuenta + reserva",
+      "variant": "emphasis",
+      "note": "@WithTransaction"
+    },
+    {
+      "id": "m5",
+      "from": "caso",
+      "to": "kafka",
+      "y": 316,
+      "label": "5 · FundsReserved",
+      "variant": "dashed",
+      "note": "puerto AccountEventPublisher"
+    },
+    {
+      "id": "m6",
+      "from": "caso",
+      "to": "bus",
+      "y": 372,
+      "label": "6 · Uni<Reservation>",
+      "variant": "return"
+    },
+    {
+      "id": "m7",
+      "from": "bus",
+      "to": "consumer",
+      "y": 400,
+      "label": "7 · reply",
+      "variant": "return"
+    },
+    {
+      "id": "m8",
+      "from": "consumer",
+      "to": "kafka",
+      "y": 428,
+      "label": "8 · confirma el offset",
+      "variant": "return",
+      "note": "si falló, el mensaje se marca fallido"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Por qué el bus",
+      "items": [
+        "Kafka, REST o una tarea programada envían el mismo comando a la misma dirección",
+        "El caso de uso no sabe quién lo llamó"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "request/reply con Uni",
+      "items": [
+        "El offset se confirma solo cuando llega la respuesta",
+        "Un error en el caso de uso vuelve como fallo del Uni"
+      ]
+    }
+  ]
+}

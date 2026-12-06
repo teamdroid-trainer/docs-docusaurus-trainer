@@ -169,6 +169,16 @@ const sidebars: SidebarsConfig = {
         'backend-java-quarkus/patron-saga/saga-restate',
       ],
     },
+    {
+      type: 'category',
+      label: 'Tema 10 - Sesión 2: Base reactiva y coreografía',
+      collapsed: true,
+      items: [
+        'backend-java-quarkus/saga-sesion-02/s02-punto-de-partida',
+        'backend-java-quarkus/saga-sesion-02/s02-reactivo-bus-interno',
+        'backend-java-quarkus/saga-sesion-02/s02-live-coding-coreografia',
+      ],
+    },
 
   ],
 };

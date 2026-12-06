@@ -23,3 +23,7 @@ yarn-error.log*
 !/.claude/
 /.claude/*
 !/.claude/skills/
+
+# Python bytecode and local agent caches
+__pycache__/
+/.atl/.skill-registry.cache.json

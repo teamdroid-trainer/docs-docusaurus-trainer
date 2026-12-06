@@ -1,0 +1,128 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Transferencia sin saga: el débito queda y el crédito no",
+    "output": "static/diagrams/saga-sesion-02/01-sin-saga.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "security": {
+          "label": "rechazo / fallo"
+        },
+        "dashed": {
+          "label": "mensaje asíncrono"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Cliente",
+      "sublabel": "POST /transfers/without-saga"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "transfers",
+      "sublabel": "TransferWithoutSagaService"
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "accounts",
+      "sublabel": "débito directo"
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": "red interbancaria simulada"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 238,
+      "label": "Paso 1: debitar en accounts-service"
+    },
+    {
+      "from": 262,
+      "to": 350,
+      "label": "Paso 2: acreditar en la red"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "cliente",
+      "to": "transf",
+      "y": 160,
+      "label": "1 · 200 de 001-0002 a FAIL-002-1234567890",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m2",
+      "from": "transf",
+      "to": "cuentas",
+      "y": 188,
+      "label": "2 · POST /accounts/001-0002/debits",
+      "variant": "emphasis",
+      "note": "COMMIT: el débito ya es definitivo"
+    },
+    {
+      "id": "m3",
+      "from": "cuentas",
+      "to": "transf",
+      "y": 232,
+      "label": "3 · 200 · disponible 300",
+      "variant": "return"
+    },
+    {
+      "id": "m4",
+      "from": "transf",
+      "to": "red",
+      "y": 272,
+      "label": "4 · POST /credits",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m5",
+      "from": "red",
+      "to": "transf",
+      "y": 300,
+      "label": "5 · 422 ACCOUNT_NOT_FOUND",
+      "variant": "security"
+    },
+    {
+      "id": "m6",
+      "from": "transf",
+      "to": "cliente",
+      "y": 328,
+      "label": "6 · estado FAILED",
+      "variant": "return",
+      "note": "nadie devuelve los 200"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "Inconsistencia",
+      "items": [
+        "001-0002 perdió 200 y el destino no recibió nada",
+        "Cada base confirmó por su cuenta: no hay a quién pedirle que deshaga"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Lo que cambia la saga",
+      "items": [
+        "Reservar en lugar de debitar",
+        "Si la red rechaza, liberar la reserva (sesión 3)"
+      ]
+    }
+  ]
+}
