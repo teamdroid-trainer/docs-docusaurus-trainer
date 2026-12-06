@@ -1,6 +1,7 @@
 # Throwaway infrastructure for scripts/replay.py.
 # Other ports and container names than saga-infra, no volumes: replaying a
-# guide never touches the lab the trainer has running (Postgres 5440, Kafka 9092).
+# guide never touches the lab the trainer has running (Postgres 5440, Kafka 9092,
+# Redis 6379). Here: Postgres 5441, Kafka 19192, Redis 16379.
 #   docker compose -p saga-verify -f verify-infra.compose.yml up -d
 # SAGA_INFRA_DIR must point to the saga-infra repo (database init scripts).
 name: saga-verify
@@ -44,6 +45,12 @@ services:
       interval: 5s
       timeout: 10s
       retries: 30
+
+  redis:
+    image: redis:7-alpine
+    container_name: saga-verify-redis
+    ports:
+      - "16379:6379"
 
   kafka-init:
     image: bitnamilegacy/kafka:4.0.0-debian-12-r10

@@ -1,0 +1,166 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Consumidor robusto: idempotencia, reintentos y DLQ",
+    "output": "static/diagrams/saga-sesion-03/02-consumidor-robusto.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "dashed": {
+          "label": "mensaje Kafka"
+        },
+        "security": {
+          "label": "fallo / DLQ"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "kafka",
+      "type": "messagebus",
+      "label": "Kafka",
+      "sublabel": "transfers.events"
+    },
+    {
+      "id": "cons",
+      "type": "backend",
+      "label": "Consumidor",
+      "sublabel": "TransferEventsConsumer"
+    },
+    {
+      "id": "redis",
+      "type": "database",
+      "label": "Redis",
+      "sublabel": "accounts:processed:*"
+    },
+    {
+      "id": "caso",
+      "type": "backend",
+      "label": "Caso de uso",
+      "sublabel": "por el bus interno"
+    },
+    {
+      "id": "dlq",
+      "type": "messagebus",
+      "label": "DLQ",
+      "sublabel": "transfers.events.dlq"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 300,
+      "label": "Primera entrega"
+    },
+    {
+      "from": 330,
+      "to": 404,
+      "label": "Entrega repetida"
+    },
+    {
+      "from": 434,
+      "to": 564,
+      "label": "Mensaje imposible"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "kafka",
+      "to": "cons",
+      "y": 160,
+      "label": "1 · TransferRequested",
+      "variant": "dashed"
+    },
+    {
+      "id": "m2",
+      "from": "cons",
+      "to": "redis",
+      "y": 204,
+      "label": "2 · EXISTS messageId",
+      "variant": "default",
+      "note": "no existe"
+    },
+    {
+      "id": "m3",
+      "from": "cons",
+      "to": "caso",
+      "y": 248,
+      "label": "3 · reservar fondos",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m4",
+      "from": "cons",
+      "to": "redis",
+      "y": 294,
+      "label": "4 · SETEX messageId 24 h",
+      "variant": "default",
+      "note": "después de procesar"
+    },
+    {
+      "id": "m5",
+      "from": "kafka",
+      "to": "cons",
+      "y": 340,
+      "label": "5 · mismo messageId",
+      "variant": "dashed"
+    },
+    {
+      "id": "m6",
+      "from": "cons",
+      "to": "redis",
+      "y": 384,
+      "label": "6 · EXISTS messageId",
+      "variant": "default",
+      "note": "existe: se descarta"
+    },
+    {
+      "id": "m7",
+      "from": "kafka",
+      "to": "cons",
+      "y": 444,
+      "label": "7 · evento que falla",
+      "variant": "dashed"
+    },
+    {
+      "id": "m8",
+      "from": "cons",
+      "to": "caso",
+      "y": 488,
+      "label": "8 · 1 intento + 3 reintentos",
+      "variant": "security",
+      "note": "espera creciente"
+    },
+    {
+      "id": "m9",
+      "from": "cons",
+      "to": "dlq",
+      "y": 558,
+      "label": "9 · mensaje apartado",
+      "variant": "security",
+      "note": "el consumidor sigue"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Orden de las capas",
+      "items": [
+        "Reintentos adentro, idempotencia afuera",
+        "Se marca solo lo que terminó bien"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "No se reintenta",
+      "items": [
+        "Un rechazo de negocio (422) se compensa",
+        "Reintentar solo sirve para fallos pasajeros"
+      ]
+    }
+  ]
+}

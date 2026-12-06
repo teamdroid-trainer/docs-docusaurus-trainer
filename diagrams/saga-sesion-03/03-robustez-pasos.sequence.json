@@ -1,0 +1,187 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Compensación por coreografía: qué bloque de pasos programa cada flecha",
+    "output": "static/diagrams/saga-sesion-03/03-robustez-pasos.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "dashed": {
+          "label": "evento Kafka"
+        },
+        "security": {
+          "label": "rechazo / compensación"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Cliente",
+      "sublabel": "http"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "transfers",
+      "sublabel": ":8082"
+    },
+    {
+      "id": "kafka",
+      "type": "messagebus",
+      "label": "Kafka",
+      "sublabel": "tópicos *.events"
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "accounts",
+      "sublabel": ":8081"
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": ":8090"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 210,
+      "label": "Bloque A · PASOS 1-2"
+    },
+    {
+      "from": 450,
+      "to": 466,
+      "label": "Bloque B · PASOS 3-4"
+    },
+    {
+      "from": 496,
+      "to": 556,
+      "label": "Bloque C · PASOS 5-9"
+    },
+    {
+      "from": 586,
+      "to": 610,
+      "label": "Bloque D · PASOS 10-13"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "cliente",
+      "to": "transf",
+      "y": 160,
+      "label": "1 · POST /transfers",
+      "variant": "emphasis",
+      "note": "transferencia + evento al outbox"
+    },
+    {
+      "id": "m2",
+      "from": "transf",
+      "to": "kafka",
+      "y": 204,
+      "label": "2 · TransferRequested",
+      "variant": "dashed",
+      "note": "lo publica el relevo"
+    },
+    {
+      "id": "m3",
+      "from": "kafka",
+      "to": "cuentas",
+      "y": 250,
+      "label": "3 · TransferRequested",
+      "variant": "dashed",
+      "note": "reserva una sola vez"
+    },
+    {
+      "id": "m4",
+      "from": "cuentas",
+      "to": "kafka",
+      "y": 295,
+      "label": "4 · FundsReserved",
+      "variant": "dashed"
+    },
+    {
+      "id": "m5",
+      "from": "kafka",
+      "to": "transf",
+      "y": 340,
+      "label": "5 · FundsReserved",
+      "variant": "dashed",
+      "note": "estado FUNDS_RESERVED"
+    },
+    {
+      "id": "m6",
+      "from": "transf",
+      "to": "red",
+      "y": 385,
+      "label": "6 · POST /credits",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m7",
+      "from": "red",
+      "to": "transf",
+      "y": 413,
+      "label": "7 · 422 ACCOUNT_NOT_FOUND",
+      "variant": "security"
+    },
+    {
+      "id": "m8",
+      "from": "transf",
+      "to": "kafka",
+      "y": 460,
+      "label": "8 · CreditRejected",
+      "variant": "security",
+      "note": "estado COMPENSATING"
+    },
+    {
+      "id": "m9",
+      "from": "kafka",
+      "to": "cuentas",
+      "y": 506,
+      "label": "9 · CreditRejected",
+      "variant": "security",
+      "note": "C1: libera la reserva"
+    },
+    {
+      "id": "m10",
+      "from": "cuentas",
+      "to": "kafka",
+      "y": 550,
+      "label": "10 · ReservationReleased",
+      "variant": "dashed"
+    },
+    {
+      "id": "m11",
+      "from": "kafka",
+      "to": "transf",
+      "y": 596,
+      "label": "11 · ReservationReleased",
+      "variant": "dashed",
+      "note": "estado COMPENSATED"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Bloque E · PASOS 14-16",
+      "items": [
+        "accounts descarta mensajes repetidos (flecha 3)"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Bloque F · PASOS 17-20",
+      "items": [
+        "Cada consumidor reintenta y aparta en su DLQ lo que no puede procesar"
+      ]
+    }
+  ]
+}

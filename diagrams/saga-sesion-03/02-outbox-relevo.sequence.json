@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Outbox: el evento se guarda con el estado y un relevo lo publica",
+    "output": "static/diagrams/saga-sesion-03/02-outbox-relevo.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "dashed": {
+          "label": "evento Kafka"
+        },
+        "security": {
+          "label": "Kafka no responde"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "caso",
+      "type": "backend",
+      "label": "Caso de uso",
+      "sublabel": "@WithTransaction"
+    },
+    {
+      "id": "db",
+      "type": "database",
+      "label": "PostgreSQL",
+      "sublabel": "transfer · outbox_event"
+    },
+    {
+      "id": "relevo",
+      "type": "backend",
+      "label": "OutboxRelay",
+      "sublabel": "@Scheduled 1 s"
+    },
+    {
+      "id": "kafka",
+      "type": "messagebus",
+      "label": "Kafka",
+      "sublabel": "transfers.events"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 216,
+      "label": "Transacción del caso de uso"
+    },
+    {
+      "from": 246,
+      "to": 372,
+      "label": "Transacción del relevo"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "caso",
+      "to": "db",
+      "y": 160,
+      "label": "1 · UPDATE transfer",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m2",
+      "from": "caso",
+      "to": "db",
+      "y": 204,
+      "label": "2 · INSERT outbox_event",
+      "variant": "emphasis",
+      "note": "commit: los dos o ninguno"
+    },
+    {
+      "id": "m3",
+      "from": "relevo",
+      "to": "db",
+      "y": 256,
+      "label": "3 · pendientes (published_at null)",
+      "variant": "default"
+    },
+    {
+      "id": "m4",
+      "from": "relevo",
+      "to": "kafka",
+      "y": 300,
+      "label": "4 · evento, clave transferId",
+      "variant": "dashed"
+    },
+    {
+      "id": "m5",
+      "from": "kafka",
+      "to": "relevo",
+      "y": 328,
+      "label": "5 · ack",
+      "variant": "return"
+    },
+    {
+      "id": "m6",
+      "from": "relevo",
+      "to": "db",
+      "y": 366,
+      "label": "6 · published_at = now()",
+      "variant": "default",
+      "note": "commit"
+    },
+    {
+      "id": "m7",
+      "from": "relevo",
+      "to": "kafka",
+      "y": 420,
+      "label": "sin ack: rollback",
+      "variant": "security",
+      "note": "la fila sigue pendiente"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Garantía",
+      "items": [
+        "Ningún evento sin su cambio de estado",
+        "Ningún cambio de estado sin su evento"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Costo",
+      "items": [
+        "Puede publicar dos veces: 4 sale y 6 falla",
+        "Por eso el consumidor es idempotente"
+      ]
+    }
+  ]
+}
