@@ -68,6 +68,9 @@ Rules that keep the replay exact (the guide is applied literally):
 - Live `.properties` sections go at the **end** of the file, in PASO order, separated by one blank line, and `sessionN-live` ends right before them.
 - A Java block is always the whole file. A file the class touches twice shows first a `versión del PASO K` (`upto=K`) and later the whole file with the new lines highlighted.
 - Every intermediate state must build and start: a channel configured in properties before its emitter or consumer exists must still start, a class must not reference a type a later PASO creates.
+- An edit block only adds lines: the block minus its highlighted lines (and imports and blank lines) must equal the file before the PASO. To change a chain of calls additively, build it in a variable and add layers (`Uni<Void> processing = react(event);` then a PASO adds `processing = onlyOnce(event, processing);`). Keep each PASO's lines in their own blank-line-separated block.
+- A PASO may delete a whole file (replaced by another adapter of the same port) or one line of `application.properties` (for example `failure-strategy=ignore` before the DLQ block). The guide says so with `delete()` / `drop()`; nothing else may disappear.
+- In `sessionN-live`, the inline `// PASO M.K` markers of earlier sessions become plain comments (the `SESIÓN N · PASO M` headers stay), so the PASO numbers of two sessions never collide in `upto`/`highlight`.
 
 ## Service conventions (from the reference services)
 
@@ -138,6 +141,8 @@ Copy `sessions/sesion-02.py` to `sessions/sesion-NN.py` and edit the narrative. 
 | `new(alias, rel, upto=K, title_suffix=' · versión del PASO X')` | "Crea el archivo" + file without the PASO blocks greater than K (first appearance of a file revisited later) |
 | `edit(alias, rel, highlight=[K])` | "Agrega las líneas resaltadas" + whole file, PASO K lines highlighted (an existing or revisited file) |
 | `props(alias, start_marker, end_marker, suffix)` | "Agrega al final de `application.properties`" + that block |
+| `delete(alias, rel)` | "Borra el archivo `alias › rel`." (define it in the session generator, see `sesion-03.py`) |
+| `drop(alias, line)` | "Borra la línea `line` de `application.properties` de `alias`." (same) |
 
 Every code block of the page goes through one of these: the lead-in sentence is what tells the trainer where the block goes.
 
@@ -157,7 +162,7 @@ Set `PYTHONIOENCODING=utf-8` on Windows. Run `check` on all three pages: any blo
    ```bash
    PYTHONIOENCODING=utf-8 python .claude/skills/saga-live-coding/scripts/replay.py docs/backend-java-quarkus/<folder>/03-live-coding-<...>.mdx "<BACKEND>" N --services red-pagos
    ```
-   It starts `scripts/verify-infra.compose.yml` (Postgres 5441, Kafka 19192, removed at the end), builds and starts every service of `sessionN-live`, applies each PASO and builds and starts the touched service again (no `ERROR` in the log), checks the result equals `sessionN`, runs `./gradlew test`, and runs `sessions/sesion-NN-e2e.py` (write one per day: the "Verifica" boxes as HTTP assertions). About 25 minutes: run it in the background. It must print `REPLAY OK`.
+   First run it with `--quick`: it applies the guide without Docker or builds and checks the operations and the final diff in a minute. Then the full run: it starts `scripts/verify-infra.compose.yml` (Postgres 5441, Kafka 19192, Redis 16379, removed at the end), builds and starts every service of `sessionN-live`, applies each PASO and builds and starts the touched service again (no `ERROR` in the log), checks the result equals `sessionN`, runs `./gradlew test`, and runs `sessions/sesion-NN-e2e.py` (write one per day: the "Verifica" boxes as HTTP assertions). About 25 minutes: run it in the background. It must print `REPLAY OK`.
 3. `saga-infra`: `docker compose up -d`, then run the services from `sessionN` (`./gradlew quarkusBuild` + `java -jar build/quarkus-app/quarkus-run.jar`, or `quarkusDev`) and execute `saga-infra/http/sesion-NN.http`: every "Verifica" box of the guide must hold. Kafka (9092) and Redis (6379) run on their default ports: if other Docker containers hold them, stop those containers (`docker ps --filter publish=9092 --filter publish=6379`, `docker stop <name>`) and start ours; tell the user which ones you stopped.
 4. `livecode.py check` on the three pages, `npm run diagrams:check`, `npm run build`.
 5. Stop the services you started.

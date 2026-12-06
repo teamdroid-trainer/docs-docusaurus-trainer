@@ -13,9 +13,20 @@ What it proves, in this order (exit code 0 only if all of it holds):
 5. If `sessions/sesion-NN-e2e.py` exists, its `run(urls)` passes against the
    replayed services.
 
-How the guide's blocks are applied (the guide must follow these rules):
-- a `.properties` block is appended at the end of the file, after one blank line;
-- any other block is the whole file: it creates the file or replaces it.
+How the guide is applied (the guide must follow these rules). Every code
+block is preceded by its lead-in sentence, which says what to do with it:
+- "Crea el archivo en `x`:" creates the file; it must not exist yet;
+- "Agrega las líneas resaltadas; ...:" replaces the file with the block, and the
+  block without its highlighted lines (and imports) must be the current file:
+  the trainer only types the highlighted lines;
+- "Agrega al final de `application.properties` de `x`:" appends the block after
+  one blank line;
+- "Borra el archivo `x › path`." deletes a file that exists;
+- "Borra la línea `...` de `application.properties` de `x`." deletes that line,
+  which must appear exactly once.
+
+--quick applies the guide and runs every check on the files (lead-ins,
+additive edits, final diff) without Docker, builds, tests or the e2e.
 
 It never touches the trainer's checkouts or lab: worktrees live in a temp
 folder, the infra uses other ports (Postgres 5441, Kafka 19192) and services
@@ -40,8 +51,13 @@ COMPOSE = HERE / 'verify-infra.compose.yml'
 PORTS = {'accounts': 18081, 'transfers': 18082, 'orchestrator': 18083, 'red-pagos': 18090}
 DATABASES = {'accounts': 'db_cr_accounts', 'transfers': 'db_cr_transfers', 'orchestrator': 'db_cr_orchestrator'}
 WIN = os.name == 'nt'
-BLOCK = re.compile(r'```(\w+) title="([\w-]+) › ([^"]+?)(?: · [^"]*)?"[^\n]*\n(.*?)\n```', re.S)
+BLOCK = re.compile(r'```(\w+) title="([\w-]+) › ([^"]+?)(?: · [^"]*)?"([^\n]*)\n(.*?)\n```', re.S)
+DEL_FILE = re.compile(r'Borra el archivo `([\w-]+) › ([^`]+)`')
+DEL_LINE = re.compile(r'Borra la línea `([^`]+)` de `application.properties` de `([\w-]+)`')
 STEP = re.compile(r'^### PASO (\d+)\b', re.M)
+LEADS = (('Crea el archivo en `', 'create'),
+         ('Agrega las líneas resaltadas', 'edit'),
+         ('Agrega al final de `application.properties`', 'append'))
 
 
 def sh(cmd, cwd=None, env=None, check=True):
@@ -60,32 +76,106 @@ def gradle(repo, *tasks):
 
 
 def parse(guide):
-    """[(paso, [(lang, alias, rel, body), ...]), ...] in page order."""
+    """[(paso, [op, ...]), ...] in page order. An op is a dict with kind, alias and
+    rel or line, plus body and highlight for code blocks."""
     text = Path(guide).read_text(encoding='utf-8')
     marks = list(STEP.finditer(text))
     plan = []
     for i, m in enumerate(marks):
         end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
-        plan.append((int(m.group(1)), BLOCK.findall(text[m.end():end])))
+        seg, ops = text[m.end():end], []
+        for b in BLOCK.finditer(seg):
+            before = [l.strip() for l in seg[:b.start()].split('\n') if l.strip()]
+            lead = before[-1] if before else ''
+            kind = next((k for prefix, k in LEADS if lead.startswith(prefix)), None)
+            if kind is None:
+                raise RuntimeError(f'PASO {m.group(1)}: the block {b.group(2)} › {b.group(3)} has no known '
+                                   f'lead-in sentence (found: "{lead[:80]}")')
+            hl = re.search(r'\{([\d,-]+)\}', b.group(4))
+            ops.append((b.start(), dict(kind=kind, alias=b.group(2), rel=b.group(3), body=b.group(5),
+                                        highlight=highlighted(hl.group(1)) if hl else set())))
+        for d in DEL_FILE.finditer(seg):
+            ops.append((d.start(), dict(kind='delete', alias=d.group(1), rel=d.group(2))))
+        for d in DEL_LINE.finditer(seg):
+            ops.append((d.start(), dict(kind='drop', alias=d.group(2), rel='resources/application.properties',
+                                        line=d.group(1))))
+        plan.append((int(m.group(1)), [op for _, op in sorted(ops, key=lambda x: x[0])]))
     numbers = [n for n, _ in plan]
     if numbers != list(range(1, len(numbers) + 1)):
         raise RuntimeError(f'PASO numbers are not 1..n in order: {numbers}')
     return plan
 
 
-def apply(repos, lang, alias, rel, body):
-    folder, path = L.repo_path(alias, rel)
-    target = repos[alias] / path
-    if target.suffix == '.properties':
-        current = target.read_text(encoding='utf-8').replace('\r\n', '\n')
+def highlighted(spec):
+    lines = set()
+    for part in spec.split(','):
+        a, _, b = part.partition('-')
+        lines.update(range(int(a), int(b or a) + 1))
+    return lines
+
+
+def meaningful(lines):
+    """Lines the trainer reads: no blank lines, no imports (the IDE adds those)."""
+    return [l.rstrip() for l in lines if l.strip() and not l.startswith('import ')]
+
+
+def check_additive(n, path, current, body, highlight):
+    """The block minus its highlighted lines must be the current file."""
+    kept = meaningful(l for i, l in enumerate(body.split('\n'), 1) if i not in highlight)
+    have = meaningful(current.split('\n'))
+    if kept == have:
+        return []
+    if len(kept) == len(have):
+        changed = [(a, b) for a, b in zip(have, kept) if a != b]
+        # a statement that continues on the new lines loses its ';' or gains a ')': the compiler says so
+        if all(a.rstrip(';),') == b.rstrip(';),') for a, b in changed):
+            return [f'PASO {n} {path}: line ending changes with the new lines: "{a.strip()}" -> "{b.strip()}"'
+                    for a, b in changed]
+    for k, (a, b) in enumerate(zip(have + [''] * len(kept), kept + [''] * len(have))):
+        if a != b:
+            raise RuntimeError(f'PASO {n} {path}: the block changes lines that are not highlighted '
+                               f'(the trainer would not type them). First difference at line {k + 1}:\n'
+                               f'  file:  {a.strip()}\n  block: {b.strip()}')
+    raise RuntimeError(f'PASO {n} {path}: block and file differ')
+
+
+def apply(n, repos, op):
+    folder, path = L.repo_path(op['alias'], op['rel'])
+    target = repos[op['alias']] / path
+    kind = op['kind']
+    if kind == 'delete':
+        if not target.exists():
+            raise RuntimeError(f'PASO {n}: the guide deletes {path}, which does not exist')
+        target.unlink()
+        return f'deleted {path}', []
+    current = target.read_text(encoding='utf-8').replace('\r\n', '\n') if target.exists() else None
+    if kind == 'drop':
+        lines = (current or '').split('\n')
+        hits = [i for i, l in enumerate(lines) if l.rstrip() == op['line']]
+        if len(hits) != 1:
+            raise RuntimeError(f'PASO {n}: the line to delete appears {len(hits)} times in {path}: {op["line"]}')
+        del lines[hits[0]]
+        target.write_text('\n'.join(lines), encoding='utf-8', newline='\n')
+        return f'deleted a line of {path}', []
+    if kind == 'append':
+        if current is None:
+            raise RuntimeError(f'PASO {n}: the guide appends to {path}, which does not exist')
         if not current.endswith('\n'):
             current += '\n'
-        target.write_text(current + '\n' + body + '\n', encoding='utf-8', newline='\n')
-        return f'appended to {path}'
-    existed = target.exists()
+        target.write_text(current + '\n' + op['body'] + '\n', encoding='utf-8', newline='\n')
+        return f'appended to {path}', []
+    notes = []
+    if kind == 'create' and current is not None:
+        raise RuntimeError(f'PASO {n}: the guide says "Crea el archivo" but {path} already exists')
+    if kind == 'edit':
+        if current is None:
+            raise RuntimeError(f'PASO {n}: the guide edits {path}, which does not exist')
+        if not op['highlight']:
+            raise RuntimeError(f'PASO {n}: the edit of {path} highlights no line')
+        notes = check_additive(n, path, current, op['body'], op['highlight'])
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(body + '\n', encoding='utf-8', newline='\n')
-    return f'{"replaced" if existed else "created"} {path}'
+    target.write_text(op['body'] + '\n', encoding='utf-8', newline='\n')
+    return f'{"edited" if kind == "edit" else "created"} {path}', notes
 
 
 def env_for(alias):
@@ -95,6 +185,7 @@ def env_for(alias):
         'KAFKA_BOOTSTRAP_SERVERS': 'localhost:19192',
         'ACCOUNTS_URL': f'http://localhost:{PORTS["accounts"]}',
         'PAYMENT_NETWORK_URL': f'http://localhost:{PORTS["red-pagos"]}',
+        'REDIS_HOSTS': 'redis://localhost:16379',
     })
     if alias in DATABASES:
         env['DB_URL'] = f'postgresql://localhost:5441/{DATABASES[alias]}'
@@ -180,11 +271,12 @@ def main():
     ap.add_argument('session', type=int)
     ap.add_argument('--services', default='', help='extra aliases to run in the e2e (e.g. red-pagos)')
     ap.add_argument('--keep', action='store_true', help='keep the worktrees and logs')
+    ap.add_argument('--quick', action='store_true', help='apply and check the guide only: no Docker, builds or tests')
     a = ap.parse_args()
 
     live, full = f'session{a.session}-live', f'session{a.session}'
     plan = parse(a.guide)
-    touched = {alias for _, blocks in plan for _, alias, _, _ in blocks}
+    touched = {op['alias'] for _, ops in plan for op in ops}
     aliases = sorted(touched | set(filter(None, a.services.split(','))))
     work = Path(tempfile.mkdtemp(prefix='saga-replay-'))
     logs = work / 'logs'
@@ -198,20 +290,27 @@ def main():
             repos[alias] = work / L.REPOS[alias][0]
             sh(['git', '-C', src, 'worktree', 'add', '--detach', repos[alias], live])
             services[alias] = Service(alias, repos[alias], logs)
-        infra(True, a.backend)
+        if not a.quick:
+            infra(True, a.backend)
+            for alias in aliases:
+                warns = build_and_start(services[alias], 'paso-00')
+                print(f'PASO 0  {alias}: {live} builds and starts' + (f' ({len(warns)} WARN)' if warns else ''))
 
-        for alias in aliases:
-            warns = build_and_start(services[alias], 'paso-00')
-            print(f'PASO 0  {alias}: {live} builds and starts' + (f' ({len(warns)} WARN)' if warns else ''))
-
-        for n, blocks in plan:
-            if not blocks:
+        notes = []
+        for n, ops in plan:
+            if not any(op['kind'] in ('create', 'edit', 'append') for op in ops):
                 raise RuntimeError(f'PASO {n} has no code block')
-            for lang, alias, rel, body in blocks:
-                print(f'PASO {n:<2} {alias}: {apply(repos, lang, alias, rel, body)}')
-            for alias in dict.fromkeys(b[1] for b in blocks):
+            for op in ops:
+                done, more = apply(n, repos, op)
+                notes += more
+                print(f'PASO {n:<2} {op["alias"]}: {done}')
+            if a.quick:
+                continue
+            for alias in dict.fromkeys(op['alias'] for op in ops):
                 warns = build_and_start(services[alias], f'paso-{n:02d}')
                 print(f'PASO {n:<2} {alias}: builds and starts' + (f' ({len(warns)} WARN, see logs)' if warns else ''))
+        for note in notes:
+            print(f'NOTE {note}')
 
         for alias in sorted(touched):
             sh(['git', '-C', repos[alias], 'add', '-A'])
@@ -220,6 +319,9 @@ def main():
                 raise RuntimeError(f'{alias}: the replayed guide differs from {full}:\n{diff}')
             print(f'{alias}: identical to {full}')
 
+        if a.quick:
+            ok = True
+            return 0
         for alias in sorted(touched):
             gradle(repos[alias], 'test')
             print(f'{alias}: ./gradlew test green')
@@ -237,7 +339,8 @@ def main():
     finally:
         for service in services.values():
             service.stop()
-        infra(False, a.backend)
+        if not a.quick:
+            infra(False, a.backend)
         if not a.keep and ok:
             for alias, repo in repos.items():
                 sh(['git', '-C', Path(a.backend) / L.REPOS[alias][0], 'worktree', 'remove', '--force', repo], check=False)

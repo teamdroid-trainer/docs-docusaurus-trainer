@@ -7,7 +7,8 @@ CLI (run before every docs commit):
     python livecode.py check <guide.mdx> <backend-root> <branch>
         Every code block titled "<alias> › <path>" must match the file in
         <branch>: its lines must appear in the file, in order (a partial block
-        may omit lines, never change them).
+        may omit lines, never change them). Files and properties lines the
+        guide deletes ("Borra el archivo", "Borra la línea") must be gone.
 """
 import re
 import subprocess
@@ -55,8 +56,9 @@ def _segments(lines):
                 if not s or PASO.search(lines[j]) or s.startswith('default') or s == '}':
                     break
                 j += 1
-            # a method block ends with its closing brace
-            if j < len(lines) and lines[j].strip() == '}' and lines[j].startswith('    }'):
+            # a block that opens a method or class ends with its closing brace
+            opened = sum(l.count('{') - l.count('}') for l in lines[i:j])
+            if opened > 0 and j < len(lines) and lines[j].strip() == '}':
                 j += 1
             segs.append((n, i, j))
             i = j
@@ -128,6 +130,19 @@ def check(mdx, backend, branch):
                 print(f'DRIFT   {alias} › {rel}: "{want.strip()[:80]}"')
                 bad += 1
                 break
+    # "Borra el archivo" / "Borra la línea": gone from the branch
+    for alias, rel in re.findall(r'Borra el archivo `([\w-]+) › ([^`]+)`', src):
+        try:
+            git_show(backend, alias, rel, branch)
+            print(f'STILL   {alias} › {rel}: the guide deletes it, but {branch} has it')
+            bad += 1
+        except subprocess.CalledProcessError:
+            pass
+    for line, alias in re.findall(r'Borra la línea `([^`]+)` de `application.properties` de `([\w-]+)`', src):
+        props = git_show(backend, alias, 'resources/application.properties', branch)
+        if line in (l.rstrip() for l in props.split('\n')):
+            print(f'STILL   {alias} › application.properties: the guide deletes "{line}", but {branch} has it')
+            bad += 1
     print(f'{len(blocks)} code blocks checked, {bad} problems')
     return bad
 
