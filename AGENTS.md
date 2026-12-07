@@ -60,3 +60,4 @@ Node 18+ and Chrome or Edge.
 - Every code block declares its language.
 - Never skip heading levels.
 - After changing docs run `npm run build`; after changing diagrams also run `npm run diagrams:check`.
+- Every topic of the sidebar is wrapped in `...topic('temaNN', {...})` and has an entry in `topics.ts`. A topic with `hiddenInProduction: true` shows in `npm start` but `npm run build` leaves it out (no sidebar entry, no pages).
