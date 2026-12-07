@@ -2,6 +2,7 @@ import type { SidebarsConfig } from '@docusaurus/plugin-content-docs';
 import apiSidebar from './docs/api-reference/sidebar';
 import msaSecuritySidebar from './docs/api/msa-security/sidebar';
 import msaAuditSidebar from './docs/api/msa-audit/sidebar';
+import { topic } from './topics';
 
 // This runs in Node.js - Don't use client-side code here (browser APIs, JSX...)
 
@@ -37,7 +38,7 @@ const sidebars: SidebarsConfig = {
       id: 'backend-java-quarkus/intro',
       label: 'Introducción',
     },
-    {
+    ...topic('tema01', {
       type: 'category',
       label: 'Tema 1 - Fundamentos',
       collapsed: true,
@@ -69,8 +70,8 @@ const sidebars: SidebarsConfig = {
         },
         'backend-java-quarkus/fundamentos/especificacion-tecnica',
       ],
-    },
-    {
+    }),
+    ...topic('tema02', {
       type: 'category',
       label: 'Tema 2 - APIs, Autenticación y Seguridad',
       collapsed: true,
@@ -99,8 +100,8 @@ const sidebars: SidebarsConfig = {
         },
         'backend-java-quarkus/seguridad/validacion-openapi-seguridad',
       ],
-    },
-    {
+    }),
+    ...topic('tema03', {
       type: 'category',
       label: 'Tema 3 - APIs Reactivas',
       collapsed: true,
@@ -109,8 +110,8 @@ const sidebars: SidebarsConfig = {
         'backend-java-quarkus/auditoria/microservicio-auditoria',
         'backend-java-quarkus/auditoria/integracion-restclient',
       ],
-    },
-    {
+    }),
+    ...topic('tema04', {
       type: 'category',
       label: 'Tema 4 - Persistencia y Caché',
       collapsed: true,
@@ -118,8 +119,8 @@ const sidebars: SidebarsConfig = {
         'backend-java-quarkus/persistencia-cache/persistencia-cqrs-postgres',
         'backend-java-quarkus/persistencia-cache/cache-redis',
       ],
-    },
-    {
+    }),
+    ...topic('tema05', {
       type: 'category',
       label: 'Tema 5 - Resiliencia y Tolerancia a Fallos',
       collapsed: true,
@@ -127,8 +128,8 @@ const sidebars: SidebarsConfig = {
         'backend-java-quarkus/resiliencia/fault-tolerance',
         'backend-java-quarkus/resiliencia/escenarios-falla-audit',
       ],
-    },
-    {
+    }),
+    ...topic('tema06', {
       type: 'category',
       label: 'Tema 6 - Arquitectura Orientada a Eventos',
       collapsed: true,
@@ -136,8 +137,8 @@ const sidebars: SidebarsConfig = {
         'backend-java-quarkus/event-driven-mfa/event-driven-design',
         'backend-java-quarkus/event-driven-mfa/event-bus-mfa',
       ],
-    },
-    {
+    }),
+    ...topic('tema07', {
       type: 'category',
       label: 'Tema 7 - Kafka',
       collapsed: true,
@@ -145,8 +146,8 @@ const sidebars: SidebarsConfig = {
         'backend-java-quarkus/kafka/01-kafka-teoria',
         'backend-java-quarkus/kafka/02-kafka-quarkus-implementacion',
       ],
-    },
-    {
+    }),
+    ...topic('tema08', {
       type: 'category',
       label: 'Tema 8 - Testing',
       collapsed: true,
@@ -156,10 +157,10 @@ const sidebars: SidebarsConfig = {
         'backend-java-quarkus/testing/code-coverage-jacoco',
         'backend-java-quarkus/testing/session-08-testing',
       ],
-    },
-    {
+    }),
+    ...topic('tema09', {
       type: 'category',
-      label: 'Tema 9 - Fundamentos Patrón SAGA',
+      label: 'Tema 9 - SAGA: Fundamentos',
       collapsed: true,
       items: [
         'backend-java-quarkus/patron-saga/saga-problema',
@@ -168,27 +169,27 @@ const sidebars: SidebarsConfig = {
         'backend-java-quarkus/patron-saga/saga-temporal',
         'backend-java-quarkus/patron-saga/saga-restate',
       ],
-    },
-    {
+    }),
+    ...topic('tema10', {
       type: 'category',
-      label: 'Tema 10 - Sesión 2: Base reactiva y coreografía',
+      label: 'Tema 10 - SAGA: Base reactiva y coreografía',
       collapsed: true,
       items: [
         'backend-java-quarkus/saga-sesion-02/s02-punto-de-partida',
         'backend-java-quarkus/saga-sesion-02/s02-reactivo-bus-interno',
         'backend-java-quarkus/saga-sesion-02/s02-live-coding-coreografia',
       ],
-    },
-    {
+    }),
+    ...topic('tema11', {
       type: 'category',
-      label: 'Tema 11 - Sesión 3: Compensación y robustez',
+      label: 'Tema 11 - SAGA: Compensación y robustez',
       collapsed: true,
       items: [
         'backend-java-quarkus/saga-sesion-03/s03-punto-de-partida',
         'backend-java-quarkus/saga-sesion-03/s03-compensacion-robustez',
         'backend-java-quarkus/saga-sesion-03/s03-live-coding-compensacion',
       ],
-    },
+    }),
 
   ],
 };

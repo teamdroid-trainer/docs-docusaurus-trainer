@@ -117,7 +117,7 @@ public class ReserveFundsService implements ReserveFundsUseCase {
 
 ## Docusaurus topic for day N
 
-Folder `docs/backend-java-quarkus/<NN>-saga-sesion-<NN>/`, ids `sNN-...`, sidebar category `Tema <T> - Sesión N: <tema>` added to `sidebars.ts` after the previous topic. Three pages:
+Folder `docs/backend-java-quarkus/<NN>-saga-sesion-<NN>/`, ids `sNN-...`, sidebar category `Tema <T> - SAGA: <tema>` added to `sidebars.ts` after the previous topic, wrapped in `...topic('tema<T>', {...})`, and its entry in `topics.ts` (`docsDirs` = the folder, `hiddenInProduction: true` until the user says to publish it). Three pages:
 
 1. `01-...mdx` Punto de partida: objective, 2-hour agenda table, architecture diagram of the day, lab interfaces (URLs and ports), service architecture, what is prebuilt vs live, the demo that motivates the day.
 2. `02-...mdx` Concepts the live code uses, with diagrams and tables (follow `docusaurus-pro-docs` and `docusaurus-diagrams`).
