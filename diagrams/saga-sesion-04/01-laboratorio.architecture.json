@@ -1,0 +1,154 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "El laboratorio de la sesión 4: un orquestador dirige la saga",
+    "output": "static/diagrams/saga-sesion-04/01-laboratorio.architecture.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "messagebus": {
+          "label": "Kafka (tópicos)"
+        },
+        "database": {
+          "label": "PostgreSQL"
+        }
+      }
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Cliente",
+      "sublabel": "http/sesion-04.http"
+    },
+    {
+      "id": "orq",
+      "type": "backend",
+      "label": "cja-msa-cr-orchestrator",
+      "sublabel": ":8083 · dirige la saga",
+      "explanation": "Recibe POST /transfers, guarda el estado de la saga y manda un comando por paso. Cada respuesta en saga.replies hace avanzar la máquina de estados."
+    },
+    {
+      "id": "kafka",
+      "type": "messagebus",
+      "label": "Kafka",
+      "sublabel": "*.commands · saga.replies"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "cja-msa-cr-transfers",
+      "sublabel": ":8082 · perfil orchestration",
+      "explanation": "Atiende InitiateTransfer, CreditTransfer y CompleteTransfer, y responde en saga.replies. Con el perfil orchestration no publica ni consume eventos de coreografía."
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "cja-msa-cr-accounts",
+      "sublabel": ":8081 · perfil orchestration",
+      "explanation": "Atiende ReserveFunds y ConfirmDebit, y responde en saga.replies."
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": ":8090 · POST /credits"
+    },
+    {
+      "id": "dbo",
+      "type": "database",
+      "label": "db_cr_orchestrator",
+      "sublabel": "transfer_saga"
+    },
+    {
+      "id": "dbt",
+      "type": "database",
+      "label": "db_cr_transfers",
+      "sublabel": "transfer"
+    },
+    {
+      "id": "dbc",
+      "type": "database",
+      "label": "db_cr_accounts",
+      "sublabel": "account · reservation"
+    }
+  ],
+  "connections": [
+    {
+      "id": "c1",
+      "from": "cliente",
+      "to": "orq",
+      "label": "POST /transfers",
+      "variant": "emphasis"
+    },
+    {
+      "id": "c2",
+      "from": "orq",
+      "to": "dbo",
+      "label": "estado de cada saga"
+    },
+    {
+      "id": "c3",
+      "from": "orq",
+      "to": "kafka",
+      "label": "comandos y respuestas",
+      "variant": "dashed"
+    },
+    {
+      "id": "c4",
+      "from": "transf",
+      "to": "kafka",
+      "label": "transfers.commands · saga.replies",
+      "variant": "dashed"
+    },
+    {
+      "id": "c5",
+      "from": "cuentas",
+      "to": "kafka",
+      "label": "accounts.commands · saga.replies",
+      "variant": "dashed"
+    },
+    {
+      "id": "c6",
+      "from": "transf",
+      "to": "red",
+      "label": "POST /credits"
+    },
+    {
+      "id": "c7",
+      "from": "transf",
+      "to": "dbt",
+      "label": "transferencia"
+    },
+    {
+      "id": "c8",
+      "from": "cuentas",
+      "to": "dbc",
+      "label": "saldo y reserva"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Listo desde el inicio",
+      "items": [
+        "Repo del orquestador: tabla transfer_saga, estados y GET /sagas/{id}",
+        "Contrato de comandos y respuestas en los tres servicios"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "En vivo hoy",
+      "items": [
+        "Máquina de estados, comandos y POST /transfers del orquestador",
+        "accounts y transfers atienden comandos con el perfil orchestration"
+      ]
+    }
+  ]
+}

@@ -190,6 +190,16 @@ const sidebars: SidebarsConfig = {
         'backend-java-quarkus/saga-sesion-03/s03-live-coding-compensacion',
       ],
     }),
+    ...topic('tema12', {
+      type: 'category',
+      label: 'Tema 12 - SAGA: Orquestador propio',
+      collapsed: true,
+      items: [
+        'backend-java-quarkus/saga-sesion-04/s04-punto-de-partida',
+        'backend-java-quarkus/saga-sesion-04/s04-orquestacion-maquina-estados',
+        'backend-java-quarkus/saga-sesion-04/s04-live-coding-orquestador',
+      ],
+    }),
 
   ],
 };

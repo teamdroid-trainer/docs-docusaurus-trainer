@@ -1,0 +1,84 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "La máquina de estados del orquestador: cada estado espera una respuesta",
+    "output": "static/diagrams/saga-sesion-04/02-estados-saga.lifecycle.html",
+    "locale": "es",
+    "quality_profile": "showcase"
+  },
+  "mainPath": [
+    "initiating",
+    "reserving",
+    "crediting",
+    "confirming",
+    "completing",
+    "completed"
+  ],
+  "states": [
+    {
+      "id": "initiating",
+      "type": "start",
+      "label": "INITIATING_TRANSFER",
+      "sublabel": "TransferInitiated"
+    },
+    {
+      "id": "reserving",
+      "type": "active",
+      "label": "RESERVING_FUNDS",
+      "sublabel": "FundsReserved"
+    },
+    {
+      "id": "crediting",
+      "type": "active",
+      "label": "CREDITING",
+      "sublabel": "TransferCredited"
+    },
+    {
+      "id": "confirming",
+      "type": "active",
+      "label": "CONFIRMING_DEBIT",
+      "sublabel": "DebitConfirmed"
+    },
+    {
+      "id": "completing",
+      "type": "active",
+      "label": "COMPLETING",
+      "sublabel": "TransferCompleted"
+    },
+    {
+      "id": "completed",
+      "type": "success",
+      "label": "COMPLETED",
+      "sublabel": "fin de la saga",
+      "tag": "final"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "t1",
+      "from": "initiating",
+      "to": "reserving"
+    },
+    {
+      "id": "t2",
+      "from": "reserving",
+      "to": "crediting"
+    },
+    {
+      "id": "t3",
+      "from": "crediting",
+      "to": "confirming"
+    },
+    {
+      "id": "t4",
+      "from": "confirming",
+      "to": "completing"
+    },
+    {
+      "id": "t5",
+      "from": "completing",
+      "to": "completed"
+    }
+  ]
+}

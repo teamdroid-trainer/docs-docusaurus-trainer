@@ -1,0 +1,175 @@
+---
+id: s04-orquestacion-maquina-estados
+title: "2. Orquestación: comandos, respuestas y máquina de estados"
+sidebar_label: "2. Orquestación"
+description: "Los conceptos que usa el live coding de la sesión 4: comandos y respuestas por Kafka, id de correlación, la máquina de estados del orquestador, el perfil orchestration y los consumidores que devuelven la respuesta."
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Orquestación: comandos, respuestas y máquina de estados
+
+La teoría está en [Coreografía y orquestación](../patron-saga/saga-coreografia-orquestacion).
+Esta página la baja al código del laboratorio: qué mensajes viajan, cómo
+decide el orquestador el paso siguiente y qué cambia en `accounts` y
+`transfers`.
+
+## Comandos y respuestas
+
+En la coreografía cada servicio publica **eventos**: hechos que ya pasaron,
+sin destinatario. En la orquestación el orquestador manda **comandos**: órdenes
+con un destinatario. Cada servicio hace el paso y publica una **respuesta**.
+
+| Comando | Tópico | Lo hace | Respuesta en `saga.replies` |
+|---|---|---|---|
+| `InitiateTransfer` | `transfers.commands` | `transfers` registra la transferencia en `INITIATED` | `TransferInitiated` |
+| `ReserveFunds` | `accounts.commands` | `accounts` reserva el monto (T1) | `FundsReserved` |
+| `CreditTransfer` | `transfers.commands` | `transfers` acredita en red-pagos (T2) | `TransferCredited` |
+| `ConfirmDebit` | `accounts.commands` | `accounts` confirma el débito (T3) | `DebitConfirmed` |
+| `CompleteTransfer` | `transfers.commands` | `transfers` cierra la transferencia en `COMPLETED` | `TransferCompleted` |
+
+Hay un tópico de comandos por servicio y un solo tópico de respuestas. Los
+records viven en `SagaCommand` y `SagaReply`, una copia idéntica en los tres
+servicios, con el campo `"type"` en el JSON como en los eventos.
+
+### El id de correlación
+
+Todas las respuestas llegan al mismo tópico: el orquestador necesita saber de
+qué saga es cada una. Para eso cada comando y cada respuesta lleva el
+`transferId`.
+
+| Decisión | Por qué |
+|---|---|
+| El orquestador crea el `transferId` al arrancar la saga | Lo conoce antes de mandar el primer comando |
+| `transfers` registra la transferencia con ese id | La saga y la transferencia tienen el mismo id: no hay que traducir |
+| El `transferId` es la clave en Kafka | Los mensajes de una saga caen en la misma partición y llegan en orden |
+
+## La máquina de estados
+
+<ArchifyDiagram id="saga-sesion-04/02-estados-saga.lifecycle" minHeight={300} />
+
+Cada estado es un paso en curso: el orquestador ya mandó su comando y espera la
+respuesta que aparece debajo del estado. Con esa respuesta pasa al estado
+siguiente y manda el comando de ese estado.
+
+<Tabs>
+<TabItem value="concepto" label="Concepto">
+
+| Estado | Al entrar manda | Espera |
+|---|---|---|
+| `INITIATING_TRANSFER` | `InitiateTransfer` | `TransferInitiated` |
+| `RESERVING_FUNDS` | `ReserveFunds` | `FundsReserved` |
+| `CREDITING` | `CreditTransfer` | `TransferCredited` |
+| `CONFIRMING_DEBIT` | `ConfirmDebit` | `DebitConfirmed` |
+| `COMPLETING` | `CompleteTransfer` | `TransferCompleted` |
+| `COMPLETED` | Nada: fin de la saga | — |
+
+</TabItem>
+<TabItem value="codigo" label="Código">
+
+```java title="SagaStatus.next(): el orden de la saga"
+return switch (this) {
+    case INITIATING_TRANSFER -> RESERVING_FUNDS;
+    case RESERVING_FUNDS -> CREDITING;
+    case CREDITING -> CONFIRMING_DEBIT;
+    case CONFIRMING_DEBIT -> COMPLETING;
+    case COMPLETING, COMPLETED -> COMPLETED;
+};
+```
+
+```java title="OrchestrateTransferService: el comando de cada estado"
+return switch (saga.getStatus()) {
+    case INITIATING_TRANSFER -> commands.initiateTransfer(saga);
+    case RESERVING_FUNDS -> commands.reserveFunds(saga);
+    case CREDITING -> commands.creditTransfer(saga);
+    case CONFIRMING_DEBIT -> commands.confirmDebit(saga);
+    case COMPLETING -> commands.completeTransfer(saga);
+    case COMPLETED -> Uni.createFrom().voidItem();
+};
+```
+
+</TabItem>
+</Tabs>
+
+:::tip Una respuesta que no corresponde no cambia nada
+Si llega `FundsReserved` y la saga ya está en `CREDITING`, es una respuesta
+repetida: `isWaitingFor` devuelve `false` y se ignora. La máquina de estados
+también protege contra los duplicados de Kafka.
+:::
+
+### Guardar primero, mandar después
+
+<ArchifyDiagram id="saga-sesion-04/02-un-paso.sequence" minHeight={540} />
+
+Cada paso guarda el estado nuevo, con su propia transacción confirmada, y
+**después** manda el comando. Si el comando saliera antes del commit, la
+respuesta podría llegar mientras la base todavía tiene el estado anterior: la
+saga no la reconocería y quedaría esperando para siempre.
+
+:::warning Lo que este orden no cubre
+Si el orquestador se cae entre guardar y mandar, el estado avanzó pero el
+comando no salió. Es el mismo problema que resolvió el outbox en la sesión 3;
+la sesión 5 lo trata con la recuperación al arrancar.
+:::
+
+## Coreografía u orquestación: el perfil `orchestration`
+
+`accounts` y `transfers` son los mismos servicios en los dos modos. Lo que
+cambia es qué canales de Kafka están activos, y eso lo decide un perfil de
+Quarkus.
+
+| Propiedad | Sin perfil (coreografía) | Con `orchestration` |
+|---|---|---|
+| `saga.events.enabled` | `true`: los eventos van al outbox | `false`: no se guardan eventos |
+| Canal de eventos del otro servicio | Activo | `enabled=false` |
+| Canal de comandos | `enabled=false` | Activo |
+| Canal `saga-replies` | Sin uso | Las respuestas al orquestador |
+
+```properties title="El prefijo %orchestration aplica la línea solo con ese perfil"
+%orchestration.saga.events.enabled=false
+%orchestration.mp.messaging.incoming.accounts-events.enabled=false
+mp.messaging.incoming.transfers-commands.enabled=false
+%orchestration.mp.messaging.incoming.transfers-commands.enabled=true
+```
+
+El perfil se elige al arrancar: `QUARKUS_PROFILE=orchestration`.
+
+:::info Por qué también se apagan los eventos
+Si en modo orquestación los servicios siguieran publicando eventos, nadie los
+leería: se acumularían en Kafka. Al volver a la coreografía, el otro servicio
+los procesaría todos y reservaría o debitaría otra vez transferencias que ya
+terminaron.
+:::
+
+## Consumidores que devuelven la respuesta
+
+El consumidor de comandos lee un tópico y escribe en otro. Con `@Incoming` y
+`@Outgoing` en el mismo método, Quarkus publica lo que el método devuelve:
+
+```java title="SagaCommandsConsumer de accounts"
+@Incoming("accounts-commands")
+@Outgoing("saga-replies")
+public Uni<Record<String, SagaReply>> handle(SagaCommand command) {
+    return switch (command) {
+        case SagaCommand.ConfirmDebit c -> confirmDebit.confirm(new ConfirmDebitUseCase.Command(c.transferId()))
+                .map(reservation -> reply(new SagaReply.DebitConfirmed(messageId(), c.transferId())));
+        // ...
+    };
+}
+```
+
+| Pieza | Para qué |
+|---|---|
+| `Record.of(transferId, reply)` | La respuesta sale con la misma clave que el comando |
+| Devolver `null` | No se publica nada: así se ignora un comando que no es para este servicio |
+| Caso de uso llamado directamente | El método reactivo de `@Incoming` corre en el contexto de Vert.x: puede usar Hibernate Reactive sin pasar por el bus interno |
+
+## Comprueba lo aprendido
+
+1. ¿Qué diferencia a un comando de un evento? ¿Quién elige el destinatario en
+   cada caso?
+2. Llega `TransferCredited` y la saga está en `RESERVING_FUNDS`. ¿Qué hace el
+   orquestador y por qué?
+3. ¿Qué pasaría si el orquestador mandara el comando antes de guardar el estado
+   nuevo?

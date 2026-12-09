@@ -55,6 +55,34 @@
     "sourceSha256": "c9cfea8529a03c1f5ab782d366f8efeccb5b5b52ce5c0c301238db756a4f3fb1",
     "archify": "3.3.4"
   },
+  "saga-sesion-04/01-laboratorio.architecture": {
+    "title": "El laboratorio de la sesión 4: un orquestador dirige la saga",
+    "type": "architecture",
+    "src": "/diagrams/saga-sesion-04/01-laboratorio.architecture.html",
+    "sourceSha256": "10676aca61a5942cd012f84cad7f076d5c0fd4f65ee632b2932207399b2e41a0",
+    "archify": "3.3.4"
+  },
+  "saga-sesion-04/02-estados-saga.lifecycle": {
+    "title": "La máquina de estados del orquestador: cada estado espera una respuesta",
+    "type": "lifecycle",
+    "src": "/diagrams/saga-sesion-04/02-estados-saga.lifecycle.html",
+    "sourceSha256": "86ec67ece625d18b3fd7552ee802f0242d18d2f042b15fd91ff878b0e9803461",
+    "archify": "3.3.4"
+  },
+  "saga-sesion-04/02-un-paso.sequence": {
+    "title": "Un paso de la saga: guardar el estado y después mandar el comando",
+    "type": "sequence",
+    "src": "/diagrams/saga-sesion-04/02-un-paso.sequence.html",
+    "sourceSha256": "f19bd43df5c42f8335c63da2c0c560fd7b76432c2afcb1a2053a6b89263bb0eb",
+    "archify": "3.3.4"
+  },
+  "saga-sesion-04/03-orquestacion-pasos.sequence": {
+    "title": "Saga orquestada, camino feliz: qué bloque de pasos programa cada flecha",
+    "type": "sequence",
+    "src": "/diagrams/saga-sesion-04/03-orquestacion-pasos.sequence.html",
+    "sourceSha256": "2621c3378913c1714f78eb18a02ba384c74631eff2dc982d8b5d230a784894ff",
+    "archify": "3.3.4"
+  },
   "saga/01-dos-fases-2pc.sequence": {
     "title": "2PC: si el coordinador cae, las filas quedan bloqueadas",
     "type": "sequence",
