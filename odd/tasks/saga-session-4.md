@@ -52,7 +52,7 @@ Branches: backend `session4-live` / `session4` (commits local, push only when as
 | T3 | S1-S5 | inline | done | `session4`: orchestrator a2a5e63 + 412462d, transfers abb970b, accounts 6838c88; manual run 200 COMPLETED, no ERROR |
 | T4 | S6 | inline | done | saga-infra 6a13e72 (`session4-live` = `session4`); red-pagos `session4` = `session3`; `replay.py --profile` |
 | T5 | S1, S5 | inline | done | Tema 12 (hidden in production): 3 pages, 4 diagrams, `sesion-04.py`, `sesion-04-e2e.py`; check 14 blocks 0 problems; `--quick` REPLAY OK; dev build SUCCESS |
-| T6 | S6 | inline | pending | tests, replay, check, build |
+| T6 | S6 | inline | done | full replay `--profile orchestration` REPLAY OK (14 PASOs build and start, identical to `session4`, tests green, e2e passed); session 3 e2e passes on `session4` without profile; production build excludes Tema 12 |
 
 ## Log
 
@@ -63,3 +63,4 @@ Branches: backend `session4-live` / `session4` (commits local, push only when as
   - state: "en una base de datos postgresql".
 - L3 (2026-12-09) Found while testing: in orchestration mode the participants kept publishing choreography events. Back in choreography they were replayed (double debit). Fix: `saga.events.enabled`, prebuilt in the outbox publishers, `%orchestration...=false` live in PASO 9.1 and 13.1.
 - L4 (2026-12-09) Found while testing: a reply for a saga missing from the database (the orchestrator recreates it on restart) threw and would stop the consumer. Now it is ignored with a log (PASO 7.4).
+- L5 (2026-12-09) The session 3 e2e passes on the `session4` participants without the profile (choreography unchanged). The full session 4 replay prints REPLAY OK.
