@@ -49,10 +49,10 @@
     "archify": "3.3.4"
   },
   "saga-sesion-03/03-robustez-pasos.sequence": {
-    "title": "Compensación por coreografía: qué bloque de pasos programa cada flecha",
+    "title": "Compensación y rechazo por coreografía: qué bloque de pasos programa cada flecha",
     "type": "sequence",
     "src": "/diagrams/saga-sesion-03/03-robustez-pasos.sequence.html",
-    "sourceSha256": "ca3a8ab8b8f98d4313a6155aca5187542bb7d596980df4066c5b52c1503e300f",
+    "sourceSha256": "c9cfea8529a03c1f5ab782d366f8efeccb5b5b52ce5c0c301238db756a4f3fb1",
     "archify": "3.3.4"
   },
   "saga/01-dos-fases-2pc.sequence": {

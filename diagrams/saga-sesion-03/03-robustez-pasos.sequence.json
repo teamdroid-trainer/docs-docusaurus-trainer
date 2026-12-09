@@ -2,7 +2,7 @@
   "schema_version": 1,
   "diagram_type": "sequence",
   "meta": {
-    "title": "Compensación por coreografía: qué bloque de pasos programa cada flecha",
+    "title": "Compensación y rechazo por coreografía: qué bloque de pasos programa cada flecha",
     "output": "static/diagrams/saga-sesion-03/03-robustez-pasos.sequence.html",
     "locale": "es",
     "quality_profile": "showcase",
@@ -51,24 +51,29 @@
   ],
   "segments": [
     {
-      "from": 150,
-      "to": 210,
-      "label": "Bloque A · PASOS 1-2"
-    },
-    {
       "from": 450,
       "to": 466,
-      "label": "Bloque B · PASOS 3-4"
+      "label": "Bloque A · PASOS 1-2"
     },
     {
       "from": 496,
       "to": 556,
-      "label": "Bloque C · PASOS 5-9"
+      "label": "Bloque B · PASOS 3-7"
     },
     {
       "from": 586,
       "to": 610,
-      "label": "Bloque D · PASOS 10-13"
+      "label": "Bloque C · PASOS 8-11"
+    },
+    {
+      "from": 785,
+      "to": 801,
+      "label": "Bloque D · PASOS 12-13"
+    },
+    {
+      "from": 830,
+      "to": 850,
+      "label": "Bloque E · PASOS 14-17"
     }
   ],
   "messages": [
@@ -79,7 +84,7 @@
       "y": 160,
       "label": "1 · POST /transfers",
       "variant": "emphasis",
-      "note": "transferencia + evento al outbox"
+      "note": "estado INITIATED"
     },
     {
       "id": "m2",
@@ -87,8 +92,7 @@
       "to": "kafka",
       "y": 204,
       "label": "2 · TransferRequested",
-      "variant": "dashed",
-      "note": "lo publica el relevo"
+      "variant": "dashed"
     },
     {
       "id": "m3",
@@ -97,7 +101,7 @@
       "y": 250,
       "label": "3 · TransferRequested",
       "variant": "dashed",
-      "note": "reserva una sola vez"
+      "note": "hay saldo: reserva"
     },
     {
       "id": "m4",
@@ -166,21 +170,70 @@
       "label": "11 · ReservationReleased",
       "variant": "dashed",
       "note": "estado COMPENSATED"
+    },
+    {
+      "id": "m12",
+      "from": "cliente",
+      "to": "transf",
+      "y": 660,
+      "label": "12 · POST /transfers sin saldo",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m13",
+      "from": "transf",
+      "to": "kafka",
+      "y": 704,
+      "label": "13 · TransferRequested",
+      "variant": "dashed"
+    },
+    {
+      "id": "m14",
+      "from": "kafka",
+      "to": "cuentas",
+      "y": 750,
+      "label": "14 · TransferRequested",
+      "variant": "dashed",
+      "note": "no alcanza: no reserva"
+    },
+    {
+      "id": "m15",
+      "from": "cuentas",
+      "to": "kafka",
+      "y": 795,
+      "label": "15 · FundsRejected",
+      "variant": "security"
+    },
+    {
+      "id": "m16",
+      "from": "kafka",
+      "to": "transf",
+      "y": 840,
+      "label": "16 · FundsRejected",
+      "variant": "security",
+      "note": "estado FAILED"
     }
   ],
   "cards": [
     {
       "dot": "cyan",
-      "title": "Bloque E · PASOS 14-16",
+      "title": "Bloque F · PASOS 18-20",
       "items": [
-        "accounts descarta mensajes repetidos (flecha 3)"
+        "accounts descarta mensajes repetidos (flechas 3 y 14)"
       ]
     },
     {
       "dot": "rose",
-      "title": "Bloque F · PASOS 17-20",
+      "title": "Bloque G · PASOS 21-24",
       "items": [
         "Cada consumidor reintenta y aparta en su DLQ lo que no puede procesar"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Bloque H · PASOS 25-27",
+      "items": [
+        "transfers (flechas 2, 8 y 13) y accounts (flechas 4, 10 y 15) publican desde el outbox"
       ]
     }
   ]

@@ -2,13 +2,19 @@
 
 Library (imported by a session's page generator):
     code(repo_alias, rel_path, branch, upto=None, highlight=None, lang=None, title_suffix='')
+    commit_before(backend, repo_alias, branch, subject)
+        A first-parent commit of `branch` whose subject contains `subject`. Pass
+        it as `branch` to show a file the guide edits and later deletes, as it
+        is before the step that deletes it.
 
 CLI (run before every docs commit):
     python livecode.py check <guide.mdx> <backend-root> <branch>
         Every code block titled "<alias> › <path>" must match the file in
         <branch>: its lines must appear in the file, in order (a partial block
         may omit lines, never change them). Files and properties lines the
-        guide deletes ("Borra el archivo", "Borra la línea") must be gone.
+        guide deletes ("Borra el archivo", "Borra la línea") must be gone. A
+        block of a file the guide deletes is checked against <branch> and the
+        first-parent commits after <branch>-live: one of them must match.
 """
 import re
 import subprocess
@@ -24,6 +30,7 @@ REPOS = {
 }
 LANG = {'.java': 'java', '.properties': 'properties', '.sql': 'sql', '.kts': 'kotlin', '.yml': 'yaml', '.json': 'json'}
 PASO = re.compile(r'PASO (\d+)(?:\.\d+)?\b')
+TYPE_DECL = re.compile(r'^public (?:final |abstract |sealed )*(?:class|interface|record|enum) ')
 
 
 def repo_path(alias, rel):
@@ -42,6 +49,35 @@ def git_show(backend, alias, rel, branch):
     return out.stdout.decode('utf-8').replace('\r\n', '\n')
 
 
+def commit_before(backend, alias, branch, subject):
+    """The first-parent commit of `branch` (after `branch`-live) whose subject contains `subject`."""
+    hits = [sha for sha, s in _live_log(backend, alias, branch) if subject in s]
+    if len(hits) != 1:
+        raise RuntimeError(f'{alias}: {len(hits)} commits of {branch} match "{subject}"')
+    return hits[0]
+
+
+def _live_log(backend, alias, branch):
+    folder, _ = REPOS[alias]
+    out = subprocess.run(['git', '-C', str(Path(backend) / folder), 'log', '--first-parent', '--format=%H %s',
+                          f'{branch}-live..{branch}'], capture_output=True, check=True, text=True,
+                         encoding='utf-8').stdout
+    return [tuple(line.split(' ', 1)) for line in out.splitlines()]
+
+
+def _live_commits(backend, alias, branch):
+    return [sha for sha, _ in _live_log(backend, alias, branch)]
+
+
+def _first_missing(backend, alias, rel, ref, body):
+    """None if every line of the block appears in the file of `ref`, in order; else the first that does not."""
+    it = iter(l.rstrip() for l in git_show(backend, alias, rel, ref).split('\n'))
+    for want in (l.rstrip() for l in body.split('\n')):
+        if want and not any(have == want for have in it):
+            return want
+    return None
+
+
 def _segments(lines):
     """(paso, start, end) for every line block that starts with a PASO comment."""
     segs, i = [], 0
@@ -54,6 +90,9 @@ def _segments(lines):
             while j < len(lines):
                 s = lines[j].strip()
                 if not s or PASO.search(lines[j]) or s.startswith('default') or s == '}':
+                    break
+                # annotations added to an existing type end before its declaration
+                if TYPE_DECL.match(lines[j]):
                     break
                 j += 1
             # a block that opens a method or class ends with its closing brace
@@ -114,22 +153,25 @@ def code(backend, alias, rel, branch, upto=None, highlight=None, lang=None, titl
 def check(mdx, backend, branch):
     src = Path(mdx).read_text(encoding='utf-8')
     blocks = re.findall(r'```\w+ title="([\w-]+) › ([^"]+?)(?: · [^"]*)?"[^\n]*\n(.*?)\n```', src, re.S)
+    deleted = set(re.findall(r'Borra el archivo `([\w-]+) › ([^`]+)`', src))
     bad = 0
     for alias, rel, body in blocks:
-        try:
-            lines = git_show(backend, alias, rel, branch).split('\n')
-        except Exception as e:  # noqa: BLE001
-            print(f'MISSING {alias} › {rel}: {e}')
-            bad += 1
-            continue
-        it = iter(l.rstrip() for l in lines)
-        for want in (l.rstrip() for l in body.split('\n')):
-            if not want:
+        # a file the guide deletes is gone from <branch>: its blocks match a commit before that
+        refs = [branch] + (_live_commits(backend, alias, branch) if (alias, rel) in deleted else [])
+        problem = None
+        for ref in refs:
+            try:
+                missing = _first_missing(backend, alias, rel, ref, body)
+            except subprocess.CalledProcessError as e:
+                problem = problem or f'MISSING {alias} › {rel}: {e}'
                 continue
-            if not any(have == want for have in it):
-                print(f'DRIFT   {alias} › {rel}: "{want.strip()[:80]}"')
-                bad += 1
+            if missing is None:
+                problem = None
                 break
+            problem = f'DRIFT   {alias} › {rel}: "{missing.strip()[:80]}"'
+        if problem:
+            print(problem)
+            bad += 1
     # "Borra el archivo" / "Borra la línea": gone from the branch
     for alias, rel in re.findall(r'Borra el archivo `([\w-]+) › ([^`]+)`', src):
         try:

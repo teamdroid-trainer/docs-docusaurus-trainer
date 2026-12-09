@@ -8,7 +8,8 @@ description: "Sesión 3 del laboratorio Saga: qué cambió desde la sesión 2, q
 # Punto de partida de la sesión 3
 
 La coreografía de la sesión 2 funciona mientras todo sale bien. Hoy aprende a
-**deshacer** lo hecho cuando red-pagos rechaza el crédito y a **resistir**
+**deshacer** lo hecho cuando red-pagos rechaza el crédito, a cerrar la saga
+cuando `accounts` no puede reservar y a **resistir**
 mensajes repetidos, mensajes imposibles y un Kafka que no responde.
 
 <ArchifyDiagram id="saga-sesion-03/01-laboratorio.architecture" minHeight={560} />
@@ -24,8 +25,8 @@ apartados.
 | Tiempo | Bloque | Página |
 |---|---|---|
 | 0:00 - 0:15 | Qué cambió desde la sesión 2 y demo de la reserva atascada | Esta página |
-| 0:15 - 0:35 | Outbox, compensación, idempotencia, reintentos y DLQ | [2. Compensación y robustez](./s03-compensacion-robustez) |
-| 0:35 - 1:45 | Live coding: 20 pasos en 6 bloques | [3. Live coding](./s03-live-coding-compensacion) |
+| 0:15 - 0:35 | Compensación, rechazo, idempotencia, reintentos, DLQ y outbox | [2. Compensación y robustez](./s03-compensacion-robustez) |
+| 0:35 - 1:45 | Live coding: 27 pasos en 8 bloques | [3. Live coding](./s03-live-coding-compensacion) |
 | 1:45 - 2:00 | Verificación final y lo que falta (sesión 4) | [3. Live coding](./s03-live-coding-compensacion#verificación-final) |
 
 ## Interfaces del laboratorio
@@ -52,8 +53,8 @@ viene listo para leerlo y compararlo.
 
 | Servicio | Listo desde el inicio | Se programa hoy |
 |---|---|---|
-| `transfers` | Estados `COMPENSATING` y `COMPENSATED` en el dominio, tabla y repositorio del outbox, consumidor idempotente con Redis, `CreditTransferService` en pasos transaccionales cortos | Relevo y publicador del outbox, compensación al rechazo, cierre `COMPENSATED`, reintentos y DLQ |
-| `accounts` | Outbox completo (tabla, publicador y relevo), consumidor armado por capas | Liberar la reserva (C1), idempotencia con Redis, reintentos y DLQ |
+| `transfers` | Estados `COMPENSATING` y `COMPENSATED` en el dominio, tabla y repositorio del outbox, consumidor idempotente con Redis, `CreditTransferService` en pasos transaccionales cortos, evento `FundsRejected` en el contrato | Compensación al rechazo de la red, cierre `COMPENSATED`, `FAILED` cuando `accounts` rechaza, reintentos y DLQ, relevo y publicador del outbox |
+| `accounts` | Tabla, repositorio y relevo del outbox, consumidor armado por capas, evento `FundsRejected` en el contrato, excepciones de negocio con base común `BusinessRuleException` | Liberar la reserva (C1), rechazar la reserva con `FundsRejected`, idempotencia con Redis, reintentos y DLQ, publicador del outbox |
 | `red-pagos` | Todo: no cambia en el curso | — |
 
 Los dos servicios ya traen las dependencias `quarkus-scheduler` y
@@ -90,4 +91,4 @@ Content-Type: application/json
 
 1. ¿Por qué la compensación de la reserva no es "borrar la reserva"?
 2. ¿Qué servicio tiene que avisar que la red rechazó el crédito, y a quién?
-3. Si `accounts` ya publica con outbox, ¿qué gana `transfers` al hacer lo mismo?
+3. ¿Qué gana un servicio al publicar con outbox en lugar de directo en Kafka?
