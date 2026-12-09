@@ -2,7 +2,7 @@
 id: s03-live-coding-compensacion
 title: "3. Live coding: compensación y robustez"
 sidebar_label: "3. Live coding: compensación"
-description: "Guía paso a paso de la sesión 3: 20 pasos para publicar con outbox, compensar un crédito rechazado, ignorar mensajes repetidos y apartar en una DLQ los que no se pueden procesar."
+description: "Guía paso a paso de la sesión 3: 27 pasos para compensar un crédito rechazado, fallar la saga cuando no hay saldo, ignorar mensajes repetidos, apartar en una DLQ los que no se pueden procesar y publicar con outbox."
 ---
 
 {/* Página generada por .claude/skills/saga-live-coding/sessions/sesion-03.py. No la edites a mano. */}
@@ -10,213 +10,53 @@ description: "Guía paso a paso de la sesión 3: 20 pasos para publicar con outb
 # Live coding: compensación y robustez
 
 En esta sesión la coreografía aprende a **deshacer** y a **resistir**. Al
-terminar, una transferencia a una cuenta que la red rechaza termina
-`COMPENSATED` con el dinero de vuelta en la cuenta origen, y los mensajes
-repetidos o imposibles de procesar ya no rompen nada:
+terminar, una transferencia que la red rechaza termina `COMPENSATED` con el
+dinero de vuelta en la cuenta origen, una transferencia sin saldo termina
+`FAILED`, y los mensajes repetidos o imposibles de procesar ya no rompen nada:
 
-1. `transfers` deja de publicar directo en Kafka: guarda cada evento en la
-   tabla **outbox** dentro de la misma transacción, y un relevo lo publica.
-2. Si red-pagos rechaza el crédito, `transfers` pasa a `COMPENSATING` y publica
+1. Si red-pagos rechaza el crédito, `transfers` pasa a `COMPENSATING` y publica
    `CreditRejected`.
-3. `accounts` reacciona: libera la reserva (C1) y publica `ReservationReleased`.
-4. `transfers` cierra la compensación: `COMPENSATED`.
-5. `accounts` recuerda en Redis los mensajes ya procesados y descarta los
+2. `accounts` reacciona: libera la reserva (C1) y publica `ReservationReleased`.
+3. `transfers` cierra la compensación: `COMPENSATED`.
+4. Si `accounts` no puede reservar (no hay saldo o la cuenta no existe), publica
+   `FundsRejected` en lugar de fallar.
+5. `transfers` deja la transferencia en `FAILED`: todavía no se movió dinero, no
+   hay nada que compensar.
+6. `accounts` recuerda en Redis los mensajes ya procesados y descarta los
    repetidos.
-6. Los dos consumidores reintentan con espera y, si no hay caso, apartan el
+7. Los dos consumidores reintentan con espera y, si no hay caso, apartan el
    mensaje en su **DLQ**.
+8. Los dos servicios dejan de publicar directo en Kafka: guardan cada evento
+   en la tabla **outbox** dentro de la misma transacción, y un relevo lo
+   publica. El adaptador de Kafka queda en el proyecto, deprecado.
 
-`accounts` ya publica con outbox y `transfers` ya descarta mensajes repetidos:
-hoy se escribe cada mecanismo una vez, en el otro servicio. Los 20 pasos se
-agrupan en seis bloques, y cada bloque termina con algo que se puede verificar.
+`transfers` ya descarta mensajes repetidos y `accounts` ya tiene la tabla y el
+relevo del outbox: hoy se completa cada mecanismo donde falta. Los 27 pasos se
+agrupan en ocho bloques, y cada bloque termina con algo que se puede verificar.
 
-<ArchifyDiagram id="saga-sesion-03/03-robustez-pasos.sequence" minHeight={640} />
+<ArchifyDiagram id="saga-sesion-03/03-robustez-pasos.sequence" minHeight={880} />
 
 | Bloque | Pasos | Servicio | Resultado visible |
 |---|---|---|---|
-| A | 1-2 | `transfers` | Los eventos salen del outbox, aunque Kafka se caiga |
-| B | 3-4 | `transfers` | Crédito rechazado: `COMPENSATING` y `CreditRejected` |
-| C | 5-9 | `accounts` | Reserva liberada y `ReservationReleased` |
-| D | 10-13 | `transfers` | Estado `COMPENSATED` |
-| E | 14-16 | `accounts` | Un mensaje repetido no reserva dos veces |
-| F | 17-20 | ambos | Reintentos con espera y mensajes apartados en la DLQ |
+| A | 1-2 | `transfers` | Crédito rechazado: `COMPENSATING` y `CreditRejected` |
+| B | 3-7 | `accounts` | Reserva liberada y `ReservationReleased` |
+| C | 8-11 | `transfers` | Estado `COMPENSATED` |
+| D | 12-13 | `accounts` | Sin saldo: `FundsRejected` y el saldo intacto |
+| E | 14-17 | `transfers` | Estado `FAILED` con el motivo del rechazo |
+| F | 18-20 | `accounts` | Un mensaje repetido no reserva dos veces |
+| G | 21-24 | ambos | Reintentos con espera y mensajes apartados en la DLQ |
+| H | 25-27 | ambos | Los eventos salen del outbox, aunque Kafka se caiga |
 
-## Bloque A · Outbox en `transfers`
+`POST /transfers` espera a que la saga termine y responde `200` con el estado
+final. Si en 30 segundos no termina, responde `202` con el estado inicial y el
+avance se consulta con `GET /transfers/{id}`. Mientras falten bloques, varias
+sagas no llegan a un estado final: esa respuesta tarda los 30 segundos.
 
-Hoy `transfers` guarda la transferencia y publica en Kafka en el mismo
-método: si Kafka no está, el `POST` falla o el evento se pierde. Con el outbox,
-el evento es una fila más de la transacción y un relevo lo publica después.
+## Bloque A · `transfers` rechaza y empieza a compensar
 
-### PASO 1 · Relevo del outbox
+### PASO 1 · Nuevo evento: `CreditRejected`
 
-La tabla `outbox_event` ya existe. El relevo corre cada segundo, toma las filas
-sin `published_at` en orden de creación, las publica con la clave
-`transferId` y las marca. Si Kafka no responde, las filas siguen pendientes
-para la próxima vuelta. `skipExecutionIf` evita que corra mientras la
-aplicación arranca, antes de que existan los canales de Kafka.
-
-Crea el archivo en `transfers`:
-
-```java title="transfers › infrastructure/adapters/out/outbox/OutboxRelay.java"
-package cja.msa.cr.transfers.infrastructure.adapters.out.outbox;
-
-import cja.msa.cr.transfers.infrastructure.adapters.out.outbox.entity.OutboxEventEntity;
-import cja.msa.cr.transfers.infrastructure.contract.TransferEvent;
-import io.quarkus.hibernate.reactive.panache.common.WithTransaction;
-import io.quarkus.scheduler.Scheduled;
-import io.smallrye.mutiny.Multi;
-import io.smallrye.mutiny.Uni;
-import io.smallrye.reactive.messaging.MutinyEmitter;
-import io.smallrye.reactive.messaging.kafka.api.OutgoingKafkaRecordMetadata;
-import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.inject.Inject;
-import org.eclipse.microprofile.reactive.messaging.Channel;
-import org.eclipse.microprofile.reactive.messaging.Message;
-import org.jboss.logging.Logger;
-
-import java.time.Instant;
-
-/**
- * ════════════════════════════════════════════════════════════════
- * SESIÓN 3 · PASO 1 · transfers-service
- * Relevo del outbox: publica en Kafka los eventos pendientes.
- * ════════════════════════════════════════════════════════════════
- * Cada segundo lee la tabla outbox y publica lo que falta, en orden. Si
- * Kafka no responde, los eventos esperan en la tabla: no se pierde ninguno.
- * Puede publicar un evento dos veces (si falla justo antes del commit): por
- * eso los consumidores son idempotentes.
- */
-@ApplicationScoped
-public class OutboxRelay {
-
-    private static final Logger log = Logger.getLogger(OutboxRelay.class);
-    private static final int BATCH_SIZE = 50;
-
-    // PASO 1.1 — Lee la tabla outbox y publica con el emisor del canal transfers-events
-    @Inject
-    OutboxEventRepository outbox;
-    @Inject
-    @Channel("transfers-events")
-    MutinyEmitter<TransferEvent> emitter;
-
-    // PASO 1.2 — Cada segundo (cuando la aplicación ya arrancó), en una transacción:
-    //            tomar los pendientes, del más viejo al más nuevo, y publicarlos en orden
-    @Scheduled(every = "1s", concurrentExecution = Scheduled.ConcurrentExecution.SKIP,
-            skipExecutionIf = Scheduled.ApplicationNotRunning.class)
-    @WithTransaction
-    Uni<Void> relay() {
-        return outbox.findPending(BATCH_SIZE)
-                .onItem().transformToMulti(rows -> Multi.createFrom().iterable(rows))
-                .onItem().transformToUniAndConcatenate(this::publish)
-                .collect().last()
-                .replaceWithVoid()
-                // PASO 1.3 — Kafka no responde: lo que no salió sigue pendiente para la próxima vuelta
-                .onFailure().invoke(e -> log.warnf("[OUTBOX] Kafka unavailable, events stay pending: %s", e.getMessage()))
-                .onFailure().recoverWithNull();
-    }
-
-    // PASO 1.4 — Publicar con la clave de siempre (transferId) y marcar la fila como publicada
-    private Uni<Void> publish(OutboxEventEntity row) {
-        Message<TransferEvent> message = Message.of(outbox.toEvent(row))
-                .addMetadata(OutgoingKafkaRecordMetadata.<String>builder()
-                        .withKey(row.getAggregateId())
-                        .build());
-        log.infof("[OUTBOX] -> transfers.events %s (transfer %s)", row.getEventType(), row.getAggregateId());
-        return emitter.sendMessage(message)
-                .invoke(() -> row.setPublishedAt(Instant.now()));
-    }
-}
-```
-
-### PASO 2 · Publicar al outbox en lugar de a Kafka
-
-El nuevo adaptador implementa el mismo puerto `TransferEventPublisher`: los
-casos de uso no cambian. Como guarda en la transacción del caso de uso, la
-transferencia y su evento se guardan juntos o no se guarda nada.
-
-Crea el archivo en `transfers`:
-
-```java title="transfers › infrastructure/adapters/out/outbox/OutboxTransferEventPublisher.java · versión del PASO 2"
-package cja.msa.cr.transfers.infrastructure.adapters.out.outbox;
-
-import cja.msa.cr.transfers.application.port.out.TransferEventPublisher;
-import cja.msa.cr.transfers.domain.model.Transfer;
-import cja.msa.cr.transfers.infrastructure.contract.TransferEvent;
-import io.smallrye.mutiny.Uni;
-import jakarta.enterprise.context.ApplicationScoped;
-import lombok.RequiredArgsConstructor;
-import org.jboss.logging.Logger;
-
-import java.util.UUID;
-
-/**
- * ════════════════════════════════════════════════════════════════
- * SESIÓN 3 · PASO 2 · transfers-service
- * Adaptador de salida: los eventos van a la tabla outbox, no a Kafka.
- * ════════════════════════════════════════════════════════════════
- * Implementa el mismo puerto que el adaptador de Kafka: los casos de uso
- * no cambian. El evento se guarda en la transacción del caso de uso y el
- * relevo lo publica después.
- */
-@ApplicationScoped
-@RequiredArgsConstructor
-public class OutboxTransferEventPublisher implements TransferEventPublisher {
-
-    private static final Logger log = Logger.getLogger(OutboxTransferEventPublisher.class);
-
-    // PASO 2.1 — La tabla outbox en lugar del emisor de Kafka
-    private final OutboxEventRepository outbox;
-
-    // PASO 2.2 — Traducir la transferencia al evento del contrato: TransferRequested
-    @Override
-    public Uni<Void> transferRequested(Transfer t) {
-        return save(new TransferEvent.TransferRequested(
-                UUID.randomUUID().toString(), t.getId(),
-                t.getSourceAccount(), t.getTargetAccount(), t.getAmount()));
-    }
-
-    // PASO 2.3 — Traducir la transferencia al evento del contrato: TransferCredited
-    @Override
-    public Uni<Void> transferCredited(Transfer t) {
-        return save(new TransferEvent.TransferCredited(
-                UUID.randomUUID().toString(), t.getId(), t.getNetworkReference()));
-    }
-
-    // PASO 2.4 — Guardar el evento en la transacción del caso de uso: se guarda
-    //            junto con la transferencia o no se guarda nada
-    private Uni<Void> save(TransferEvent event) {
-        log.infof("[OUTBOX] saved %s (transfer %s)", event.getClass().getSimpleName(), event.transferId());
-        return outbox.append(event);
-    }
-}
-```
-
-Borra el archivo `transfers › infrastructure/adapters/out/kafka/KafkaTransferEventPublisher.java`. Su trabajo
-ahora lo hace el relevo; si queda, Quarkus encuentra dos implementaciones del
-puerto y no arranca.
-
-:::info Verifica el bloque A
-Ejecuta la petición **1** de `sesion-03.http`. El log de `transfers` muestra
-`[OUTBOX] saved TransferRequested` y, menos de un segundo después,
-`[OUTBOX] -> transfers.events`. La saga termina `COMPLETED`, como en la
-sesión 2.
-
-Ahora apaga Kafka con `docker stop saga-kafka` y repite la petición: responde
-`202` igual. La fila espera en la tabla:
-
-```bash
-docker exec saga-postgres psql -U saga -d db_cr_transfers -c "select event_type, published_at from outbox_event"
-```
-
-`published_at` está vacío: el relevo espera la confirmación de Kafka. Con
-`docker start saga-kafka`, en menos de un minuto la fila se publica y la saga
-termina `COMPLETED`.
-:::
-
-## Bloque B · `transfers` rechaza y empieza a compensar
-
-### PASO 3 · Nuevo evento: `CreditRejected`
-
-El puerto suma un hecho más y el adaptador del outbox lo traduce al evento del
+El puerto suma un hecho más y el adaptador de Kafka lo traduce al evento del
 contrato.
 
 Agrega las líneas resaltadas; el bloque muestra el archivo completo:
@@ -243,76 +83,85 @@ public interface TransferEventPublisher {
     /** T2 hecho: la red acreditó el destino. */
     Uni<Void> transferCredited(Transfer transfer);
 
-    /** PASO 3.1 — La red rechazó el crédito: hay que compensar. */
+    /** PASO 1.1 — La red rechazó el crédito: hay que compensar. */
     Uni<Void> creditRejected(Transfer transfer);
 }
 ```
 
 Agrega las líneas resaltadas; el bloque muestra el archivo completo:
 
-```java title="transfers › infrastructure/adapters/out/outbox/OutboxTransferEventPublisher.java" {46-51}
-package cja.msa.cr.transfers.infrastructure.adapters.out.outbox;
+```java title="transfers › infrastructure/adapters/out/kafka/KafkaTransferEventPublisher.java" {50-55}
+package cja.msa.cr.transfers.infrastructure.adapters.out.kafka;
 
 import cja.msa.cr.transfers.application.port.out.TransferEventPublisher;
 import cja.msa.cr.transfers.domain.model.Transfer;
 import cja.msa.cr.transfers.infrastructure.contract.TransferEvent;
 import io.smallrye.mutiny.Uni;
+import io.smallrye.reactive.messaging.MutinyEmitter;
+import io.smallrye.reactive.messaging.kafka.api.OutgoingKafkaRecordMetadata;
 import jakarta.enterprise.context.ApplicationScoped;
-import lombok.RequiredArgsConstructor;
+import jakarta.inject.Inject;
+import org.eclipse.microprofile.reactive.messaging.Channel;
+import org.eclipse.microprofile.reactive.messaging.Message;
 import org.jboss.logging.Logger;
 
 import java.util.UUID;
 
 /**
  * ════════════════════════════════════════════════════════════════
- * SESIÓN 3 · PASO 2 · transfers-service
- * Adaptador de salida: los eventos van a la tabla outbox, no a Kafka.
+ * SESIÓN 2 · PASO 3 · transfers-service
+ * Adaptador de salida: publica los eventos de transferencias en Kafka.
  * ════════════════════════════════════════════════════════════════
- * Implementa el mismo puerto que el adaptador de Kafka: los casos de uso
- * no cambian. El evento se guarda en la transacción del caso de uso y el
- * relevo lo publica después.
+ * Implementa TransferEventPublisher con un emisor del canal
+ * "transfers-events", ligado al tópico transfers.events en application.properties.
  */
 @ApplicationScoped
-@RequiredArgsConstructor
-public class OutboxTransferEventPublisher implements TransferEventPublisher {
+public class KafkaTransferEventPublisher implements TransferEventPublisher {
 
-    private static final Logger log = Logger.getLogger(OutboxTransferEventPublisher.class);
+    private static final Logger log = Logger.getLogger(KafkaTransferEventPublisher.class);
 
-    // PASO 2.1 — La tabla outbox en lugar del emisor de Kafka
-    private final OutboxEventRepository outbox;
+    // Emisor reactivo del canal de salida
+    @Inject
+    @Channel("transfers-events")
+    MutinyEmitter<TransferEvent> emitter;
 
-    // PASO 2.2 — Traducir la transferencia al evento del contrato: TransferRequested
+    // Traducir la transferencia al evento del contrato: TransferRequested
     @Override
     public Uni<Void> transferRequested(Transfer t) {
-        return save(new TransferEvent.TransferRequested(
+        return publish(new TransferEvent.TransferRequested(
                 UUID.randomUUID().toString(), t.getId(),
                 t.getSourceAccount(), t.getTargetAccount(), t.getAmount()));
     }
 
-    // PASO 2.3 — Traducir la transferencia al evento del contrato: TransferCredited
+    // Traducir la transferencia al evento del contrato: TransferCredited
     @Override
     public Uni<Void> transferCredited(Transfer t) {
-        return save(new TransferEvent.TransferCredited(
+        return publish(new TransferEvent.TransferCredited(
                 UUID.randomUUID().toString(), t.getId(), t.getNetworkReference()));
     }
 
-    // PASO 3.2 — Traducir la transferencia al evento del contrato: CreditRejected
+    // PASO 1.2 — Traducir la transferencia al evento del contrato: CreditRejected
     @Override
     public Uni<Void> creditRejected(Transfer t) {
-        return save(new TransferEvent.CreditRejected(
+        return publish(new TransferEvent.CreditRejected(
                 UUID.randomUUID().toString(), t.getId(), t.getReason()));
     }
 
-    // PASO 2.4 — Guardar el evento en la transacción del caso de uso: se guarda
-    //            junto con la transferencia o no se guarda nada
-    private Uni<Void> save(TransferEvent event) {
-        log.infof("[OUTBOX] saved %s (transfer %s)", event.getClass().getSimpleName(), event.transferId());
-        return outbox.append(event);
+    // Clave del mensaje = transferId: todos los eventos de una
+    // transferencia caen en la misma partición y llegan en orden
+    private Uni<Void> publish(TransferEvent event) {
+        Message<TransferEvent> message = Message.of(event)
+                .addMetadata(OutgoingKafkaRecordMetadata.<String>builder()
+                        .withKey(event.transferId())
+                        .build());
+        log.infof("[KAFKA] -> transfers.events %s (transfer %s)",
+                event.getClass().getSimpleName(), event.transferId());
+        return emitter.sendMessage(message);
     }
 }
 ```
 
-### PASO 4 · Compensar cuando la red rechaza
+### PASO 2 · Compensar cuando la red rechaza
 
 Un rechazo de negocio (`422`) no se arregla reintentando: se compensa.
 `onFailure(CreditRejectedException.class)` atrapa solo ese fallo; un timeout o
@@ -367,7 +216,7 @@ public class CreditTransferService implements CreditTransferUseCase {
         Uni<Transfer> credit = paymentNetwork.credit(t.getId(), t.getTargetAccount(), t.getAmount())
                 .chain(reference -> registerCredit(t.getId(), reference));
 
-        // PASO 4.1 — La red RECHAZÓ el crédito: reintentar no sirve, hay que compensar
+        // PASO 2.1 — La red RECHAZÓ el crédito: reintentar no sirve, hay que compensar
         credit = credit.onFailure(CreditRejectedException.class)
                 .recoverWithUni(e -> startCompensation(t.getId(), e.getMessage()));
 
@@ -391,7 +240,7 @@ public class CreditTransferService implements CreditTransferUseCase {
                 .call(eventPublisher::transferCredited);
     }
 
-    // PASO 4.2 — FUNDS_RESERVED -> COMPENSATING y CreditRejected, en una transacción.
+    // PASO 2.2 — FUNDS_RESERVED -> COMPENSATING y CreditRejected, en una transacción.
     //            accounts-service reacciona y libera la reserva
     @WithTransaction
     Uni<Transfer> startCompensation(String transferId, String reason) {
@@ -408,16 +257,16 @@ public class CreditTransferService implements CreditTransferUseCase {
 }
 ```
 
-:::info Verifica el bloque B
+:::info Verifica el bloque A
 Ejecuta la petición **3** (`targetAccount` = `FAIL-002-1234567890`).
 `GET /transfers/{id}` devuelve `COMPENSATING` y en `reason` el código
 `ACCOUNT_NOT_FOUND`. En Kafka UI, `transfers.events` tiene `CreditRejected`.
 `accounts` todavía no reacciona: `001-0001` sigue con `50.00` reservados.
 :::
 
-## Bloque C · `accounts` libera la reserva
+## Bloque B · `accounts` libera la reserva
 
-### PASO 5 · Puerto de entrada `ReleaseReservationUseCase`
+### PASO 3 · Puerto de entrada `ReleaseReservationUseCase`
 
 C1 es la compensación de T1: deshace la reserva sin borrar nada.
 
@@ -431,27 +280,27 @@ import io.smallrye.mutiny.Uni;
 
 /**
  * ════════════════════════════════════════════════════════════════
- * SESIÓN 3 · PASO 5 · accounts-service
+ * SESIÓN 3 · PASO 3 · accounts-service
  * Puerto de entrada: C1 de la saga, liberar la reserva.
  * ════════════════════════════════════════════════════════════════
  * Es la compensación de T1: deshace la reserva cuando la red rechaza el crédito.
  */
 public interface ReleaseReservationUseCase {
 
-    /** PASO 5.1 — Devuelve lo reservado al disponible y publica ReservationReleased. */
+    /** PASO 3.1 — Devuelve lo reservado al disponible y publica ReservationReleased. */
     Uni<Reservation> release(Command command);
 
-    /** PASO 5.2 — Basta el id de la transferencia: la reserva guarda cuenta y monto. */
+    /** PASO 3.2 — Basta el id de la transferencia: la reserva guarda cuenta y monto. */
     record Command(String transferId) {
     }
 }
 ```
 
-### PASO 6 · Nuevo evento: `ReservationReleased`
+### PASO 4 · Nuevo evento: `ReservationReleased`
 
 Agrega las líneas resaltadas; el bloque muestra el archivo completo:
 
-```java title="accounts › application/port/out/AccountEventPublisher.java" {22-23}
+```java title="accounts › application/port/out/AccountEventPublisher.java · versión del PASO 4" {22-23}
 package cja.msa.cr.accounts.application.port.out;
 
 import cja.msa.cr.accounts.domain.model.Reservation;
@@ -473,46 +322,52 @@ public interface AccountEventPublisher {
     /** T3 hecho: el débito quedó confirmado. */
     Uni<Void> debitConfirmed(Reservation reservation);
 
-    /** PASO 6.1 — C1 hecho: la reserva volvió al disponible. */
+    /** PASO 4.1 — C1 hecho: la reserva volvió al disponible. */
     Uni<Void> reservationReleased(Reservation reservation);
 }
 ```
 
 Agrega las líneas resaltadas; el bloque muestra el archivo completo:
 
-```java title="accounts › infrastructure/adapters/out/outbox/OutboxAccountEventPublisher.java" {45-51}
-package cja.msa.cr.accounts.infrastructure.adapters.out.outbox;
+```java title="accounts › infrastructure/adapters/out/kafka/KafkaAccountEventPublisher.java · versión del PASO 4" {51-57}
+package cja.msa.cr.accounts.infrastructure.adapters.out.kafka;
 
 import cja.msa.cr.accounts.application.port.out.AccountEventPublisher;
 import cja.msa.cr.accounts.domain.model.Reservation;
 import cja.msa.cr.accounts.infrastructure.contract.AccountEvent;
 import io.smallrye.mutiny.Uni;
+import io.smallrye.reactive.messaging.MutinyEmitter;
+import io.smallrye.reactive.messaging.kafka.api.OutgoingKafkaRecordMetadata;
 import jakarta.enterprise.context.ApplicationScoped;
-import lombok.RequiredArgsConstructor;
+import jakarta.inject.Inject;
+import org.eclipse.microprofile.reactive.messaging.Channel;
+import org.eclipse.microprofile.reactive.messaging.Message;
 import org.jboss.logging.Logger;
 
 import java.util.UUID;
 
 /**
- * Adaptador de salida: los eventos de cuentas van a la tabla outbox, no a Kafka.
- *
- * <p>Implementa el mismo puerto {@link AccountEventPublisher}: los casos de uso
- * no cambian. El evento se guarda en la transacción del caso de uso y
- * {@link OutboxRelay} lo publica después en {@code accounts.events}.
+ * ════════════════════════════════════════════════════════════════
+ * SESIÓN 2 · PASO 7 · accounts-service
+ * Adaptador de salida: publica los eventos de cuentas en Kafka.
+ * ════════════════════════════════════════════════════════════════
+ * Implementa AccountEventPublisher con un emisor del canal "accounts-events",
+ * ligado al tópico accounts.events en application.properties.
  */
 @ApplicationScoped
-@RequiredArgsConstructor
-public class OutboxAccountEventPublisher implements AccountEventPublisher {
+public class KafkaAccountEventPublisher implements AccountEventPublisher {
 
-    private static final Logger log = Logger.getLogger(OutboxAccountEventPublisher.class);
+    private static final Logger log = Logger.getLogger(KafkaAccountEventPublisher.class);
 
-    // La tabla outbox en lugar del emisor de Kafka
-    private final OutboxEventRepository outbox;
+    // Emisor reactivo del canal de salida
+    @Inject
+    @Channel("accounts-events")
+    MutinyEmitter<AccountEvent> emitter;
 
     // Traducir la reserva al evento del contrato: FundsReserved
     @Override
     public Uni<Void> fundsReserved(Reservation reservation) {
-        return save(new AccountEvent.FundsReserved(
+        return publish(new AccountEvent.FundsReserved(
                 UUID.randomUUID().toString(), reservation.getTransferId(),
                 reservation.getAccountNumber(), reservation.getAmount()));
     }
@@ -520,29 +375,34 @@ public class OutboxAccountEventPublisher implements AccountEventPublisher {
     // Traducir la reserva al evento del contrato: DebitConfirmed
     @Override
     public Uni<Void> debitConfirmed(Reservation reservation) {
-        return save(new AccountEvent.DebitConfirmed(
+        return publish(new AccountEvent.DebitConfirmed(
                 UUID.randomUUID().toString(), reservation.getTransferId(),
                 reservation.getAccountNumber(), reservation.getAmount()));
     }
 
-    // PASO 6.2 — Traducir la reserva al evento del contrato: ReservationReleased
+    // PASO 4.2 — Traducir la reserva al evento del contrato: ReservationReleased
     @Override
     public Uni<Void> reservationReleased(Reservation reservation) {
-        return save(new AccountEvent.ReservationReleased(
+        return publish(new AccountEvent.ReservationReleased(
                 UUID.randomUUID().toString(), reservation.getTransferId(),
                 reservation.getAccountNumber(), reservation.getAmount()));
     }
 
-    // Guardar el evento en la transacción del caso de uso: se guarda junto con
-    // la reserva o no se guarda nada
-    private Uni<Void> save(AccountEvent event) {
-        log.infof("[OUTBOX] saved %s (transfer %s)", event.getClass().getSimpleName(), event.transferId());
-        return outbox.append(event);
+    // Clave del mensaje = transferId: todos los eventos de una
+    // transferencia caen en la misma partición y llegan en orden
+    private Uni<Void> publish(AccountEvent event) {
+        Message<AccountEvent> message = Message.of(event)
+                .addMetadata(OutgoingKafkaRecordMetadata.<String>builder()
+                        .withKey(event.transferId())
+                        .build());
+        log.infof("[KAFKA] -> accounts.events %s (transfer %s)",
+                event.getClass().getSimpleName(), event.transferId());
+        return emitter.sendMessage(message);
     }
 }
 ```
 
-### PASO 7 · Caso de uso C1: liberar la reserva
+### PASO 5 · Caso de uso C1: liberar la reserva
 
 Misma forma que confirmar el débito: buscar la reserva, aplicar las reglas
 del dominio (`releaseReservation` y `release`), guardar y avisar, todo en una
@@ -567,7 +427,7 @@ import lombok.RequiredArgsConstructor;
 
 /**
  * ════════════════════════════════════════════════════════════════
- * SESIÓN 3 · PASO 7 · accounts-service
+ * SESIÓN 3 · PASO 5 · accounts-service
  * Caso de uso C1: liberar la reserva. Compensación de T1.
  * ════════════════════════════════════════════════════════════════
  * No borra nada: deja constancia. La reserva pasa a RELEASED y el monto
@@ -584,26 +444,26 @@ public class ReleaseReservationService implements ReleaseReservationUseCase {
     @Override
     @WithTransaction
     public Uni<Reservation> release(Command command) {
-        // PASO 7.1 — Buscar la reserva de la transferencia
+        // PASO 5.1 — Buscar la reserva de la transferencia
         return reservationRepository.findByTransferId(command.transferId())
                 .onItem().ifNull().failWith(() -> new ReservationNotFoundException(command.transferId()))
                 .chain(reservation -> accountRepository.findByNumber(reservation.getAccountNumber())
                         .onItem().ifNull().failWith(() -> new AccountNotFoundException(reservation.getAccountNumber()))
-                        // PASO 7.2 — Reglas de dominio: reservado -> disponible y cerrar la reserva
+                        // PASO 5.2 — Reglas de dominio: reservado -> disponible y cerrar la reserva
                         .invoke(account -> {
                             account.releaseReservation(reservation.getAmount());
                             reservation.release();
                         })
-                        // PASO 7.3 — Guardar cuenta y reserva en la misma transacción
+                        // PASO 5.3 — Guardar cuenta y reserva en la misma transacción
                         .chain(accountRepository::save)
                         .chain(() -> reservationRepository.save(reservation)))
-                // PASO 7.4 — Avisar al resto: ReservationReleased (al outbox, misma transacción)
+                // PASO 5.4 — Avisar al resto: ReservationReleased
                 .call(eventPublisher::reservationReleased);
     }
 }
 ```
 
-### PASO 8 · Nueva dirección en el bus
+### PASO 6 · Nueva dirección en el bus
 
 Agrega las líneas resaltadas; el bloque muestra el archivo completo:
 
@@ -640,13 +500,13 @@ public class AccountEventBusAdapter {
     public static final String RESERVE_FUNDS = "accounts.reserve-funds";
     // Nueva dirección para T3
     public static final String CONFIRM_DEBIT = "accounts.confirm-debit";
-    // PASO 8.1 — Nueva dirección para C1, la compensación de T1
+    // PASO 6.1 — Nueva dirección para C1, la compensación de T1
     public static final String RELEASE_RESERVATION = "accounts.release-reservation";
 
     private final ReserveFundsUseCase reserveFunds;
     // Inyectar el caso de uso de T3
     private final ConfirmDebitUseCase confirmDebit;
-    // PASO 8.2 — Inyectar el caso de uso de C1
+    // PASO 6.2 — Inyectar el caso de uso de C1
     private final ReleaseReservationUseCase releaseReservation;
 
     // Escuchar la dirección y ejecutar T1. La respuesta (vacía) le
@@ -666,7 +526,7 @@ public class AccountEventBusAdapter {
         return confirmDebit.confirm(command).replaceWithVoid();
     }
 
-    // PASO 8.3 — Escuchar la dirección de C1 y liberar la reserva
+    // PASO 6.3 — Escuchar la dirección de C1 y liberar la reserva
     @ConsumeEvent(RELEASE_RESERVATION)
     public Uni<Void> releaseReservation(ReleaseReservationUseCase.Command command) {
         log.infof("[EVENTBUS] %s -> release reservation (transfer %s)",
@@ -676,11 +536,11 @@ public class AccountEventBusAdapter {
 }
 ```
 
-### PASO 9 · Reaccionar a `CreditRejected`
+### PASO 7 · Reaccionar a `CreditRejected`
 
 Agrega las líneas resaltadas; el bloque muestra el archivo completo:
 
-```java title="accounts › infrastructure/adapters/in/kafka/TransferEventsConsumer.java · versión del PASO 9" {57-59}
+```java title="accounts › infrastructure/adapters/in/kafka/TransferEventsConsumer.java · versión del PASO 7" {57-59}
 package cja.msa.cr.accounts.infrastructure.adapters.in.kafka;
 
 import cja.msa.cr.accounts.application.port.in.ConfirmDebitUseCase;
@@ -737,7 +597,7 @@ public class TransferEventsConsumer {
             // T3: la red acreditó el destino, se confirma el débito
             case TransferCredited e -> send(AccountEventBusAdapter.CONFIRM_DEBIT,
                     new ConfirmDebitUseCase.Command(e.transferId()));
-            // PASO 9.1 — La red rechazó el crédito: C1, liberar la reserva
+            // PASO 7.1 — La red rechazó el crédito: C1, liberar la reserva
             case CreditRejected e -> send(AccountEventBusAdapter.RELEASE_RESERVATION,
                     new ReleaseReservationUseCase.Command(e.transferId()));
             default -> ignore(event);
@@ -756,20 +616,20 @@ public class TransferEventsConsumer {
 }
 ```
 
-:::info Verifica el bloque C
+:::info Verifica el bloque B
 Ejecuta otra vez la petición **3**. El log de `accounts` muestra
 `[EVENTBUS] accounts.release-reservation` y en `accounts.events` aparece
 `ReservationReleased`: los `50.00` de esta transferencia vuelven al disponible.
 La transferencia sigue `COMPENSATING`.
 
-Los `50.00` de la prueba del bloque B siguen reservados: `accounts` leyó ese
+Los `50.00` de la prueba del bloque A siguen reservados: `accounts` leyó ese
 `CreditRejected` cuando todavía no tenía el `case`, y Kafka no vuelve a
 entregar un mensaje ya confirmado.
 :::
 
-## Bloque D · `transfers` cierra la compensación
+## Bloque C · `transfers` cierra la compensación
 
-### PASO 10 · Puerto de entrada `FinishCompensationUseCase`
+### PASO 8 · Puerto de entrada `FinishCompensationUseCase`
 
 Crea el archivo en `transfers`:
 
@@ -781,22 +641,22 @@ import io.smallrye.mutiny.Uni;
 
 /**
  * ════════════════════════════════════════════════════════════════
- * SESIÓN 3 · PASO 10 · transfers-service
+ * SESIÓN 3 · PASO 8 · transfers-service
  * Puerto de entrada: la compensación terminó.
  * ════════════════════════════════════════════════════════════════
  */
 public interface FinishCompensationUseCase {
 
-    /** PASO 10.1 — COMPENSATING -> COMPENSATED. */
+    /** PASO 8.1 — COMPENSATING -> COMPENSATED. */
     Uni<Transfer> finish(Command command);
 
-    /** PASO 10.2 — Solo el id de la transferencia. */
+    /** PASO 8.2 — Solo el id de la transferencia. */
     record Command(String transferId) {
     }
 }
 ```
 
-### PASO 11 · Caso de uso: compensación terminada
+### PASO 9 · Caso de uso: compensación terminada
 
 Crea el archivo en `transfers`:
 
@@ -815,7 +675,7 @@ import org.jboss.logging.Logger;
 
 /**
  * ════════════════════════════════════════════════════════════════
- * SESIÓN 3 · PASO 11 · transfers-service
+ * SESIÓN 3 · PASO 9 · transfers-service
  * Caso de uso: la saga terminó compensada.
  * ════════════════════════════════════════════════════════════════
  * El dinero volvió a la cuenta origen: no hay nada más que deshacer.
@@ -831,23 +691,23 @@ public class FinishCompensationService implements FinishCompensationUseCase {
     @Override
     @WithTransaction
     public Uni<Transfer> finish(Command command) {
-        // PASO 11.1 — Buscar la transferencia
+        // PASO 9.1 — Buscar la transferencia
         return repository.findTransfer(command.transferId())
                 .onItem().ifNull().failWith(() -> new TransferNotFoundException(command.transferId()))
-                // PASO 11.2 — Regla de dominio: COMPENSATING -> COMPENSATED
+                // PASO 9.2 — Regla de dominio: COMPENSATING -> COMPENSATED
                 .invoke(Transfer::finishCompensation)
-                // PASO 11.3 — Guardar y dejar constancia en el log
+                // PASO 9.3 — Guardar y dejar constancia en el log
                 .chain(repository::save)
                 .invoke(t -> log.infof("[SAGA] Transfer %s COMPENSATED (%s)", t.getId(), t.getReason()));
     }
 }
 ```
 
-### PASO 12 · Nueva dirección en el bus
+### PASO 10 · Nueva dirección en el bus
 
 Agrega las líneas resaltadas; el bloque muestra el archivo completo:
 
-```java title="transfers › infrastructure/adapters/in/eventbus/TransferEventBusAdapter.java" {29-30,35-36,52-57}
+```java title="transfers › infrastructure/adapters/in/eventbus/TransferEventBusAdapter.java · versión del PASO 10" {29-30,35-36,52-57}
 package cja.msa.cr.transfers.infrastructure.adapters.in.eventbus;
 
 import cja.msa.cr.transfers.application.port.in.CreditTransferUseCase;
@@ -876,13 +736,13 @@ public class TransferEventBusAdapter {
     public static final String CREDIT = "transfers.credit";
     // Nueva dirección para cerrar la saga
     public static final String COMPLETE = "transfers.complete";
-    // PASO 12.1 — Nueva dirección para cerrar la compensación
+    // PASO 10.1 — Nueva dirección para cerrar la compensación
     public static final String FINISH_COMPENSATION = "transfers.finish-compensation";
 
     private final CreditTransferUseCase credit;
     // Caso de uso que cierra la saga
     private final CompleteTransferUseCase complete;
-    // PASO 12.2 — Inyectar el caso de uso del PASO 10
+    // PASO 10.2 — Inyectar el caso de uso del PASO 8
     private final FinishCompensationUseCase finishCompensation;
 
     // Escuchar la dirección y ejecutar T2
@@ -899,7 +759,7 @@ public class TransferEventBusAdapter {
         return complete.complete(command).replaceWithVoid();
     }
 
-    // PASO 12.3 — Escuchar la dirección y cerrar la compensación
+    // PASO 10.3 — Escuchar la dirección y cerrar la compensación
     @ConsumeEvent(FINISH_COMPENSATION)
     public Uni<Void> finishCompensation(FinishCompensationUseCase.Command command) {
         log.infof("[EVENTBUS] %s -> finish compensation (transfer %s)", FINISH_COMPENSATION, command.transferId());
@@ -908,11 +768,11 @@ public class TransferEventBusAdapter {
 }
 ```
 
-### PASO 13 · Reaccionar a `ReservationReleased`
+### PASO 11 · Reaccionar a `ReservationReleased`
 
 Agrega las líneas resaltadas; el bloque muestra el archivo completo:
 
-```java title="transfers › infrastructure/adapters/in/kafka/AccountEventsConsumer.java · versión del PASO 13" {62-64}
+```java title="transfers › infrastructure/adapters/in/kafka/AccountEventsConsumer.java · versión del PASO 11" {62-64}
 package cja.msa.cr.transfers.infrastructure.adapters.in.kafka;
 
 import cja.msa.cr.transfers.application.port.in.CreditTransferUseCase;
@@ -974,7 +834,7 @@ public class AccountEventsConsumer {
             // El débito quedó confirmado: se cierra la saga
             case DebitConfirmed e -> send(TransferEventBusAdapter.COMPLETE,
                     new CompleteTransferUseCase.Command(e.transferId()));
-            // PASO 13.1 — La reserva volvió al disponible: se cierra la compensación
+            // PASO 11.1 — La reserva volvió al disponible: se cierra la compensación
             case ReservationReleased e -> send(TransferEventBusAdapter.FINISH_COMPENSATION,
                     new FinishCompensationUseCase.Command(e.transferId()));
             default -> ignore(event);
@@ -1008,20 +868,498 @@ public class AccountEventsConsumer {
 }
 ```
 
-:::info Verifica el bloque D
+:::info Verifica el bloque C
 Repite la petición **3**. Esta vez `GET /transfers/{id}` devuelve
 `COMPENSATED` y el log de `transfers` termina con `[SAGA] Transfer …
 COMPENSATED`. El ciclo completo tarda un par de segundos y el saldo de
 `001-0001` queda igual que antes de la petición.
 :::
 
-## Bloque E · Idempotencia en `accounts`
+## Bloque D · `accounts` rechaza la reserva
 
-Kafka entrega cada mensaje **al menos una vez**: después de un reinicio, o si el
-relevo falla justo antes de marcar la fila, un evento puede llegar dos veces.
-Un `TransferRequested` repetido reservaría el monto otra vez.
+Hoy, si `001-0003` (saldo `50.00`) pide `500.00`, `account.reserve` lanza
+`InsufficientFundsException`, el mensaje falla y nadie avisa a `transfers`. Sin
+saldo o sin cuenta no es un error técnico: es una respuesta del negocio y la
+saga tiene que enterarse. Las excepciones de negocio de `accounts` ya heredan
+de `BusinessRuleException`.
 
-### PASO 14 · Puerto de salida `IdempotencyStore`
+### PASO 12 · Nuevo evento: `FundsRejected`
+
+El rechazo no tiene reserva: el evento lleva la transferencia, la cuenta, el
+monto y el motivo.
+
+Agrega las líneas resaltadas; el bloque muestra el archivo completo:
+
+```java title="accounts › application/port/out/AccountEventPublisher.java" {27-28}
+package cja.msa.cr.accounts.application.port.out;
+
+import cja.msa.cr.accounts.domain.model.Reservation;
+import io.smallrye.mutiny.Uni;
+
+import java.math.BigDecimal;
+
+/**
+ * ════════════════════════════════════════════════════════════════
+ * SESIÓN 2 · PASO 6 · accounts-service
+ * Puerto de salida: avisar al resto del sistema lo que pasó en una cuenta.
+ * ════════════════════════════════════════════════════════════════
+ * La aplicación solo dice "pasó esto". No sabe que detrás hay Kafka:
+ * el adaptador de salida decide cómo se publica.
+ */
+public interface AccountEventPublisher {
+
+    /** T1 hecho: los fondos de la transferencia quedaron reservados. */
+    Uni<Void> fundsReserved(Reservation reservation);
+
+    /** T3 hecho: el débito quedó confirmado. */
+    Uni<Void> debitConfirmed(Reservation reservation);
+
+    /** PASO 4.1 — C1 hecho: la reserva volvió al disponible. */
+    Uni<Void> reservationReleased(Reservation reservation);
+
+    /** PASO 12.1 — T1 rechazado: no se reservó nada y la saga falla. */
+    Uni<Void> fundsRejected(String transferId, String sourceAccount, BigDecimal amount, String reason);
+}
+```
+
+Agrega las líneas resaltadas; el bloque muestra el archivo completo:
+
+```java title="accounts › infrastructure/adapters/out/kafka/KafkaAccountEventPublisher.java · versión del PASO 12" {60-65}
+package cja.msa.cr.accounts.infrastructure.adapters.out.kafka;
+
+import cja.msa.cr.accounts.application.port.out.AccountEventPublisher;
+import cja.msa.cr.accounts.domain.model.Reservation;
+import cja.msa.cr.accounts.infrastructure.contract.AccountEvent;
+import io.smallrye.mutiny.Uni;
+import io.smallrye.reactive.messaging.MutinyEmitter;
+import io.smallrye.reactive.messaging.kafka.api.OutgoingKafkaRecordMetadata;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import org.eclipse.microprofile.reactive.messaging.Channel;
+import org.eclipse.microprofile.reactive.messaging.Message;
+import org.jboss.logging.Logger;
+
+import java.math.BigDecimal;
+import java.util.UUID;
+
+/**
+ * ════════════════════════════════════════════════════════════════
+ * SESIÓN 2 · PASO 7 · accounts-service
+ * Adaptador de salida: publica los eventos de cuentas en Kafka.
+ * ════════════════════════════════════════════════════════════════
+ * Implementa AccountEventPublisher con un emisor del canal "accounts-events",
+ * ligado al tópico accounts.events en application.properties.
+ */
+@ApplicationScoped
+public class KafkaAccountEventPublisher implements AccountEventPublisher {
+
+    private static final Logger log = Logger.getLogger(KafkaAccountEventPublisher.class);
+
+    // Emisor reactivo del canal de salida
+    @Inject
+    @Channel("accounts-events")
+    MutinyEmitter<AccountEvent> emitter;
+
+    // Traducir la reserva al evento del contrato: FundsReserved
+    @Override
+    public Uni<Void> fundsReserved(Reservation reservation) {
+        return publish(new AccountEvent.FundsReserved(
+                UUID.randomUUID().toString(), reservation.getTransferId(),
+                reservation.getAccountNumber(), reservation.getAmount()));
+    }
+
+    // Traducir la reserva al evento del contrato: DebitConfirmed
+    @Override
+    public Uni<Void> debitConfirmed(Reservation reservation) {
+        return publish(new AccountEvent.DebitConfirmed(
+                UUID.randomUUID().toString(), reservation.getTransferId(),
+                reservation.getAccountNumber(), reservation.getAmount()));
+    }
+
+    // PASO 4.2 — Traducir la reserva al evento del contrato: ReservationReleased
+    @Override
+    public Uni<Void> reservationReleased(Reservation reservation) {
+        return publish(new AccountEvent.ReservationReleased(
+                UUID.randomUUID().toString(), reservation.getTransferId(),
+                reservation.getAccountNumber(), reservation.getAmount()));
+    }
+
+    // PASO 12.2 — Traducir el rechazo al evento del contrato: FundsRejected
+    @Override
+    public Uni<Void> fundsRejected(String transferId, String sourceAccount, BigDecimal amount, String reason) {
+        return publish(new AccountEvent.FundsRejected(
+                UUID.randomUUID().toString(), transferId, sourceAccount, amount, reason));
+    }
+
+    // Clave del mensaje = transferId: todos los eventos de una
+    // transferencia caen en la misma partición y llegan en orden
+    private Uni<Void> publish(AccountEvent event) {
+        Message<AccountEvent> message = Message.of(event)
+                .addMetadata(OutgoingKafkaRecordMetadata.<String>builder()
+                        .withKey(event.transferId())
+                        .build());
+        log.infof("[KAFKA] -> accounts.events %s (transfer %s)",
+                event.getClass().getSimpleName(), event.transferId());
+        return emitter.sendMessage(message);
+    }
+}
+```
+
+### PASO 13 · Rechazar en lugar de fallar
+
+`onFailure(BusinessRuleException.class)` atrapa solo las reglas de negocio. En
+ese punto no se guardó nada: se publica `FundsRejected` y el caso de uso
+termina bien, sin reserva.
+
+Agrega las líneas resaltadas; el bloque muestra el archivo completo:
+
+```java title="accounts › application/service/ReserveFundsService.java" {47-50,55-60}
+package cja.msa.cr.accounts.application.service;
+
+import cja.msa.cr.accounts.application.port.in.ReserveFundsUseCase;
+import cja.msa.cr.accounts.application.port.out.AccountEventPublisher;
+import cja.msa.cr.accounts.application.port.out.AccountRepository;
+import cja.msa.cr.accounts.application.port.out.ReservationRepository;
+import cja.msa.cr.accounts.domain.exception.AccountNotFoundException;
+import cja.msa.cr.accounts.domain.exception.BusinessRuleException;
+import cja.msa.cr.accounts.domain.model.Reservation;
+import io.quarkus.hibernate.reactive.panache.common.WithTransaction;
+import io.smallrye.mutiny.Uni;
+import jakarta.enterprise.context.ApplicationScoped;
+import lombok.RequiredArgsConstructor;
+
+/**
+ * ════════════════════════════════════════════════════════════════
+ * SESIÓN 2 · PASO 9 · accounts-service
+ * Caso de uso T1: reservar fondos.
+ * ════════════════════════════════════════════════════════════════
+ * Una transacción LOCAL: el nuevo saldo de la cuenta y la reserva se
+ * guardan juntos o no se guarda nada (@WithTransaction).
+ */
+@ApplicationScoped
+@RequiredArgsConstructor
+public class ReserveFundsService implements ReserveFundsUseCase {
+
+    // Dependencias: solo puertos de salida (nada de Kafka ni JPA)
+    private final AccountRepository accountRepository;
+    private final ReservationRepository reservationRepository;
+    private final AccountEventPublisher eventPublisher;
+
+    @Override
+    @WithTransaction
+    public Uni<Reservation> reserve(Command command) {
+        // Buscar la cuenta origen
+        Uni<Reservation> reservation = accountRepository.findByNumber(command.sourceAccount())
+                .onItem().ifNull().failWith(() -> new AccountNotFoundException(command.sourceAccount()))
+                // Regla de dominio: disponible -> reservado (falla si no alcanza)
+                .invoke(account -> account.reserve(command.amount()))
+                // Guardar el saldo y registrar la reserva de esta transferencia
+                .chain(accountRepository::save)
+                .chain(account -> reservationRepository.save(
+                        Reservation.create(command.transferId(), account.getNumber(), command.amount())))
+                // Avisar al resto: FundsReserved
+                .call(eventPublisher::fundsReserved);
+
+        // PASO 13.1 — Regla de negocio incumplida (sin saldo, sin cuenta): reintentar no
+        //             sirve. No se reserva nada y se avisa al resto con FundsRejected
+        reservation = reservation.onFailure(BusinessRuleException.class)
+                .recoverWithUni(e -> reject(command, e.getMessage()));
+
+        return reservation;
+    }
+
+    // PASO 13.2 — Avisar al resto con FundsRejected; no hay reserva que
+    //             devolver
+    private Uni<Reservation> reject(Command command, String reason) {
+        return eventPublisher.fundsRejected(command.transferId(), command.sourceAccount(), command.amount(), reason)
+                .replaceWith((Reservation) null);
+    }
+}
+```
+
+:::info Verifica el bloque D
+Ejecuta la petición **4** (`001-0003` pide `500.00`). El log de `accounts`
+muestra `[OUTBOX] saved FundsRejected` y en `accounts.events` aparece
+`FundsRejected` con el motivo `Insufficient funds in account 001-0003`. El
+saldo de `001-0003` sigue en `50.00` disponible y `0.00` reservado.
+`transfers` todavía no reacciona: la transferencia sigue `INITIATED`.
+:::
+
+## Bloque E · `transfers` marca la saga `FAILED`
+
+### PASO 14 · Puerto de entrada `FailTransferUseCase`
+
+Crea el archivo en `transfers`:
+
+```java title="transfers › application/port/in/FailTransferUseCase.java"
+package cja.msa.cr.transfers.application.port.in;
+
+import cja.msa.cr.transfers.domain.model.Transfer;
+import io.smallrye.mutiny.Uni;
+
+/**
+ * ════════════════════════════════════════════════════════════════
+ * SESIÓN 3 · PASO 14 · transfers-service
+ * Puerto de entrada: la saga falló antes de mover dinero.
+ * ════════════════════════════════════════════════════════════════
+ */
+public interface FailTransferUseCase {
+
+    /** PASO 14.1 — INITIATED -> FAILED. */
+    Uni<Transfer> fail(Command command);
+
+    /** PASO 14.2 — La transferencia y el motivo del rechazo. */
+    record Command(String transferId, String reason) {
+    }
+}
+```
+
+### PASO 15 · Caso de uso: la saga falló
+
+No hay nada que compensar: `accounts` no reservó. La regla del dominio
+`fail` acepta cualquier estado no final.
+
+Crea el archivo en `transfers`:
+
+```java title="transfers › application/service/FailTransferService.java"
+package cja.msa.cr.transfers.application.service;
+
+import cja.msa.cr.transfers.application.port.in.FailTransferUseCase;
+import cja.msa.cr.transfers.application.port.out.TransferRepository;
+import cja.msa.cr.transfers.domain.exception.TransferNotFoundException;
+import cja.msa.cr.transfers.domain.model.Transfer;
+import io.quarkus.hibernate.reactive.panache.common.WithTransaction;
+import io.smallrye.mutiny.Uni;
+import jakarta.enterprise.context.ApplicationScoped;
+import lombok.RequiredArgsConstructor;
+import org.jboss.logging.Logger;
+
+/**
+ * ════════════════════════════════════════════════════════════════
+ * SESIÓN 3 · PASO 15 · transfers-service
+ * Caso de uso: la saga terminó fallida.
+ * ════════════════════════════════════════════════════════════════
+ * accounts-service rechazó la reserva: no se movió dinero, así que no hay
+ * nada que compensar. Solo queda dejar la transferencia en FAILED.
+ */
+@ApplicationScoped
+@RequiredArgsConstructor
+public class FailTransferService implements FailTransferUseCase {
+
+    private static final Logger log = Logger.getLogger(FailTransferService.class);
+
+    private final TransferRepository repository;
+
+    @Override
+    @WithTransaction
+    public Uni<Transfer> fail(Command command) {
+        // PASO 15.1 — Buscar la transferencia
+        return repository.findTransfer(command.transferId())
+                .onItem().ifNull().failWith(() -> new TransferNotFoundException(command.transferId()))
+                // PASO 15.2 — Regla de dominio: un estado no final -> FAILED, con el motivo
+                .invoke(t -> t.fail(command.reason()))
+                // PASO 15.3 — Guardar y dejar constancia en el log
+                .chain(repository::save)
+                .invoke(t -> log.infof("[SAGA] Transfer %s FAILED (%s)", t.getId(), t.getReason()));
+    }
+}
+```
+
+### PASO 16 · Nueva dirección en el bus
+
+Agrega las líneas resaltadas; el bloque muestra el archivo completo:
+
+```java title="transfers › infrastructure/adapters/in/eventbus/TransferEventBusAdapter.java" {32-33,40-41,64-69}
+package cja.msa.cr.transfers.infrastructure.adapters.in.eventbus;
+
+import cja.msa.cr.transfers.application.port.in.CreditTransferUseCase;
+import cja.msa.cr.transfers.application.port.in.CompleteTransferUseCase;
+import cja.msa.cr.transfers.application.port.in.FailTransferUseCase;
+import cja.msa.cr.transfers.application.port.in.FinishCompensationUseCase;
+import io.quarkus.vertx.ConsumeEvent;
+import io.smallrye.mutiny.Uni;
+import jakarta.enterprise.context.ApplicationScoped;
+import lombok.RequiredArgsConstructor;
+import org.jboss.logging.Logger;
+
+/**
+ * ════════════════════════════════════════════════════════════════
+ * SESIÓN 2 · PASO 15 · transfers-service
+ * Adaptador de entrada del BUS INTERNO (Vert.x EventBus).
+ * ════════════════════════════════════════════════════════════════
+ *   Kafka consumer ──request("transfers.credit", comando)──▶ aquí ──▶ caso de uso
+ */
+@ApplicationScoped
+@RequiredArgsConstructor
+public class TransferEventBusAdapter {
+
+    private static final Logger log = Logger.getLogger(TransferEventBusAdapter.class);
+
+    // Direcciones del bus
+    public static final String CREDIT = "transfers.credit";
+    // Nueva dirección para cerrar la saga
+    public static final String COMPLETE = "transfers.complete";
+    // PASO 10.1 — Nueva dirección para cerrar la compensación
+    public static final String FINISH_COMPENSATION = "transfers.finish-compensation";
+    // PASO 16.1 — Nueva dirección para fallar la saga
+    public static final String FAIL = "transfers.fail";
+
+    private final CreditTransferUseCase credit;
+    // Caso de uso que cierra la saga
+    private final CompleteTransferUseCase complete;
+    // PASO 10.2 — Inyectar el caso de uso del PASO 8
+    private final FinishCompensationUseCase finishCompensation;
+    // PASO 16.2 — Inyectar el caso de uso del PASO 14
+    private final FailTransferUseCase failTransfer;
+
+    // Escuchar la dirección y ejecutar T2
+    @ConsumeEvent(CREDIT)
+    public Uni<Void> credit(CreditTransferUseCase.Command command) {
+        log.infof("[EVENTBUS] %s -> credit (transfer %s)", CREDIT, command.transferId());
+        return credit.credit(command).replaceWithVoid();
+    }
+
+    // Escuchar la dirección y completar la saga
+    @ConsumeEvent(COMPLETE)
+    public Uni<Void> complete(CompleteTransferUseCase.Command command) {
+        log.infof("[EVENTBUS] %s -> complete (transfer %s)", COMPLETE, command.transferId());
+        return complete.complete(command).replaceWithVoid();
+    }
+
+    // PASO 10.3 — Escuchar la dirección y cerrar la compensación
+    @ConsumeEvent(FINISH_COMPENSATION)
+    public Uni<Void> finishCompensation(FinishCompensationUseCase.Command command) {
+        log.infof("[EVENTBUS] %s -> finish compensation (transfer %s)", FINISH_COMPENSATION, command.transferId());
+        return finishCompensation.finish(command).replaceWithVoid();
+    }
+
+    // PASO 16.3 — Escuchar la dirección y fallar la saga
+    @ConsumeEvent(FAIL)
+    public Uni<Void> failTransfer(FailTransferUseCase.Command command) {
+        log.infof("[EVENTBUS] %s -> fail (transfer %s)", FAIL, command.transferId());
+        return failTransfer.fail(command).replaceWithVoid();
+    }
+}
+```
+
+### PASO 17 · Reaccionar a `FundsRejected`
+
+Agrega las líneas resaltadas; el bloque muestra el archivo completo:
+
+```java title="transfers › infrastructure/adapters/in/kafka/AccountEventsConsumer.java · versión del PASO 17" {67-69}
+package cja.msa.cr.transfers.infrastructure.adapters.in.kafka;
+
+import cja.msa.cr.transfers.application.port.in.CreditTransferUseCase;
+import cja.msa.cr.transfers.application.port.in.CompleteTransferUseCase;
+import cja.msa.cr.transfers.application.port.in.FailTransferUseCase;
+import cja.msa.cr.transfers.application.port.in.FinishCompensationUseCase;
+import cja.msa.cr.transfers.application.port.out.IdempotencyStore;
+import cja.msa.cr.transfers.infrastructure.adapters.in.eventbus.TransferEventBusAdapter;
+import cja.msa.cr.transfers.infrastructure.contract.AccountEvent;
+import cja.msa.cr.transfers.infrastructure.contract.AccountEvent.DebitConfirmed;
+import cja.msa.cr.transfers.infrastructure.contract.AccountEvent.FundsRejected;
+import cja.msa.cr.transfers.infrastructure.contract.AccountEvent.FundsReserved;
+import cja.msa.cr.transfers.infrastructure.contract.AccountEvent.ReservationReleased;
+import io.smallrye.mutiny.Uni;
+import io.vertx.mutiny.core.eventbus.EventBus;
+import jakarta.enterprise.context.ApplicationScoped;
+import lombok.RequiredArgsConstructor;
+import org.eclipse.microprofile.reactive.messaging.Incoming;
+import org.jboss.logging.Logger;
+
+/**
+ * ════════════════════════════════════════════════════════════════
+ * SESIÓN 2 · PASO 16 · transfers-service
+ * Adaptador de entrada Kafka: COREOGRAFÍA.
+ * ════════════════════════════════════════════════════════════════
+ * Escucha accounts.events y decide solo a qué evento reaccionar.
+ * Traduce el evento a un comando y lo envía por el bus interno.
+ *
+ * <p>El procesamiento de cada mensaje se arma por capas: primero la
+ * reacción al evento y, alrededor, la idempotencia.
+ */
+@ApplicationScoped
+@RequiredArgsConstructor
+public class AccountEventsConsumer {
+
+    private static final Logger log = Logger.getLogger(AccountEventsConsumer.class);
+
+    // Bus interno de Vert.x (API Mutiny)
+    private final EventBus eventBus;
+    // Mensajes ya procesados (Redis): un mensaje repetido no se aplica dos veces
+    private final IdempotencyStore idempotency;
+
+    // Canal de entrada, ligado a accounts.events en application.properties
+    @Incoming("accounts-events")
+    public Uni<Void> consume(AccountEvent event) {
+        log.infof("[KAFKA] <- accounts.events %s (transfer %s)",
+                event.getClass().getSimpleName(), event.transferId());
+        Uni<Void> processing = react(event);
+
+        // Idempotencia: un mensaje ya procesado no se vuelve a aplicar
+        processing = onlyOnce(event, processing);
+
+        return processing;
+    }
+
+    // Reaccionar según el tipo de evento
+    private Uni<Void> react(AccountEvent event) {
+        return switch (event) {
+            case FundsReserved e -> send(TransferEventBusAdapter.CREDIT,
+                    new CreditTransferUseCase.Command(e.transferId()));
+            // El débito quedó confirmado: se cierra la saga
+            case DebitConfirmed e -> send(TransferEventBusAdapter.COMPLETE,
+                    new CompleteTransferUseCase.Command(e.transferId()));
+            // PASO 11.1 — La reserva volvió al disponible: se cierra la compensación
+            case ReservationReleased e -> send(TransferEventBusAdapter.FINISH_COMPENSATION,
+                    new FinishCompensationUseCase.Command(e.transferId()));
+            // PASO 17.1 — accounts rechazó la reserva: no se movió dinero, la saga falla
+            case FundsRejected e -> send(TransferEventBusAdapter.FAIL,
+                    new FailTransferUseCase.Command(e.transferId(), e.reason()));
+            default -> ignore(event);
+        };
+    }
+
+    // Se marca como procesado DESPUÉS de procesarlo: si el proceso falla, el
+    // mensaje no queda marcado y se puede volver a intentar
+    private Uni<Void> onlyOnce(AccountEvent event, Uni<Void> processing) {
+        return idempotency.isProcessed(event.messageId())
+                .chain(processed -> processed
+                        ? skipDuplicate(event)
+                        : processing.call(() -> idempotency.markProcessed(event.messageId())));
+    }
+
+    private Uni<Void> skipDuplicate(AccountEvent event) {
+        log.infof("[IDEMPOTENCY] Duplicate %s skipped (message %s, transfer %s)",
+                event.getClass().getSimpleName(), event.messageId(), event.transferId());
+        return Uni.createFrom().voidItem();
+    }
+
+    // request/reply: el mensaje de Kafka se confirma cuando el caso de uso termina
+    private Uni<Void> send(String address, Object command) {
+        return eventBus.request(address, command).replaceWithVoid();
+    }
+
+    private Uni<Void> ignore(AccountEvent event) {
+        log.debugf("[KAFKA] %s is not relevant to transfers-service", event.getClass().getSimpleName());
+        return Uni.createFrom().voidItem();
+    }
+}
+```
+
+:::info Verifica el bloque E
+Repite la petición **4**. `GET /transfers/{id}` devuelve `FAILED` y en
+`reason` el motivo que mandó `accounts`. El log de `transfers` termina con
+`[SAGA] Transfer … FAILED`.
+:::
+
+## Bloque F · Idempotencia en `accounts`
+
+Kafka entrega cada mensaje **al menos una vez**: después de un reinicio, o si
+un productor reintenta, un evento puede llegar dos veces. Un
+`TransferRequested` repetido reservaría el monto otra vez.
+
+### PASO 18 · Puerto de salida `IdempotencyStore`
 
 Crea el archivo en `accounts`:
 
@@ -1032,7 +1370,7 @@ import io.smallrye.mutiny.Uni;
 
 /**
  * ════════════════════════════════════════════════════════════════
- * SESIÓN 3 · PASO 14 · accounts-service
+ * SESIÓN 3 · PASO 18 · accounts-service
  * Puerto de salida: registro de los mensajes ya procesados.
  * ════════════════════════════════════════════════════════════════
  * Kafka entrega cada mensaje "al menos una vez": el mismo mensaje puede
@@ -1040,15 +1378,15 @@ import io.smallrye.mutiny.Uni;
  */
 public interface IdempotencyStore {
 
-    /** PASO 14.1 — {@code true} si el mensaje ya se procesó. */
+    /** PASO 18.1 — {@code true} si el mensaje ya se procesó. */
     Uni<Boolean> isProcessed(String messageId);
 
-    /** PASO 14.2 — Recuerda el mensaje como procesado durante un tiempo (TTL). */
+    /** PASO 18.2 — Recuerda el mensaje como procesado durante un tiempo (TTL). */
     Uni<Void> markProcessed(String messageId);
 }
 ```
 
-### PASO 15 · Adaptador Redis
+### PASO 19 · Adaptador Redis
 
 Una clave por `messageId`, con tiempo de vida: Redis olvida solo los mensajes
 viejos.
@@ -1070,7 +1408,7 @@ import java.time.Duration;
 
 /**
  * ════════════════════════════════════════════════════════════════
- * SESIÓN 3 · PASO 15 · accounts-service
+ * SESIÓN 3 · PASO 19 · accounts-service
  * Adaptador de salida: los mensajes procesados son claves de Redis.
  * ════════════════════════════════════════════════════════════════
  * Una clave por mensaje, por ejemplo accounts:processed:<messageId>, que
@@ -1079,14 +1417,14 @@ import java.time.Duration;
 @ApplicationScoped
 public class RedisIdempotencyStore implements IdempotencyStore {
 
-    // PASO 15.1 — Prefijo de las claves de este servicio
+    // PASO 19.1 — Prefijo de las claves de este servicio
     private static final String PREFIX = "accounts:processed:";
 
     private final ReactiveKeyCommands<String> keys;
     private final ReactiveValueCommands<String, String> values;
     private final Duration ttl;
 
-    // PASO 15.2 — Comandos reactivos de Redis y el tiempo de vida de cada clave
+    // PASO 19.2 — Comandos reactivos de Redis y el tiempo de vida de cada clave
     public RedisIdempotencyStore(ReactiveRedisDataSource redis,
                                  @ConfigProperty(name = "idempotency.ttl", defaultValue = "PT24H") Duration ttl) {
         this.keys = redis.key();
@@ -1094,13 +1432,13 @@ public class RedisIdempotencyStore implements IdempotencyStore {
         this.ttl = ttl;
     }
 
-    // PASO 15.3 — ¿Existe la clave? Entonces el mensaje ya se procesó
+    // PASO 19.3 — ¿Existe la clave? Entonces el mensaje ya se procesó
     @Override
     public Uni<Boolean> isProcessed(String messageId) {
         return keys.exists(PREFIX + messageId);
     }
 
-    // PASO 15.4 — Guardar la clave con expiración (SET ... EX)
+    // PASO 19.4 — Guardar la clave con expiración (SET ... EX)
     @Override
     public Uni<Void> markProcessed(String messageId) {
         return values.setex(PREFIX + messageId, ttl.toSeconds(), "processed");
@@ -1108,7 +1446,7 @@ public class RedisIdempotencyStore implements IdempotencyStore {
 }
 ```
 
-### PASO 16 · Consumidor idempotente
+### PASO 20 · Consumidor idempotente
 
 El procesamiento se arma por capas: la reacción al evento y, alrededor, la
 idempotencia. El mensaje se marca **después** de procesarlo: si el proceso
@@ -1116,7 +1454,7 @@ falla, no queda marcado y se puede reintentar.
 
 Agrega las líneas resaltadas; el bloque muestra el archivo completo:
 
-```java title="accounts › infrastructure/adapters/in/kafka/TransferEventsConsumer.java · versión del PASO 16" {39-40,49-50,70-77,79-84}
+```java title="accounts › infrastructure/adapters/in/kafka/TransferEventsConsumer.java · versión del PASO 20" {39-40,49-50,70-77,79-84}
 package cja.msa.cr.accounts.infrastructure.adapters.in.kafka;
 
 import cja.msa.cr.accounts.application.port.in.ConfirmDebitUseCase;
@@ -1155,7 +1493,7 @@ public class TransferEventsConsumer {
 
     // Bus interno de Vert.x (API Mutiny)
     private final EventBus eventBus;
-    // PASO 16.1 — Registro de mensajes ya procesados (PASO 14 y 15)
+    // PASO 20.1 — Registro de mensajes ya procesados (PASOS 18 y 19)
     private final IdempotencyStore idempotency;
 
     // Canal de entrada, ligado a transfers.events en application.properties
@@ -1165,7 +1503,7 @@ public class TransferEventsConsumer {
                 event.getClass().getSimpleName(), event.transferId());
         Uni<Void> processing = react(event);
 
-        // PASO 16.2 — Idempotencia: un mensaje ya procesado no se vuelve a aplicar
+        // PASO 20.2 — Idempotencia: un mensaje ya procesado no se vuelve a aplicar
         processing = onlyOnce(event, processing);
 
         return processing;
@@ -1179,14 +1517,14 @@ public class TransferEventsConsumer {
             // T3: la red acreditó el destino, se confirma el débito
             case TransferCredited e -> send(AccountEventBusAdapter.CONFIRM_DEBIT,
                     new ConfirmDebitUseCase.Command(e.transferId()));
-            // PASO 9.1 — La red rechazó el crédito: C1, liberar la reserva
+            // PASO 7.1 — La red rechazó el crédito: C1, liberar la reserva
             case CreditRejected e -> send(AccountEventBusAdapter.RELEASE_RESERVATION,
                     new ReleaseReservationUseCase.Command(e.transferId()));
             default -> ignore(event);
         };
     }
 
-    // PASO 16.3 — Se marca como procesado DESPUÉS de procesarlo: si el proceso
+    // PASO 20.3 — Se marca como procesado DESPUÉS de procesarlo: si el proceso
     //             falla, el mensaje no queda marcado y se puede volver a intentar
     private Uni<Void> onlyOnce(TransferEvent event, Uni<Void> processing) {
         return idempotency.isProcessed(event.messageId())
@@ -1195,7 +1533,7 @@ public class TransferEventsConsumer {
                         : processing.call(() -> idempotency.markProcessed(event.messageId())));
     }
 
-    // PASO 16.4 — Un mensaje repetido se confirma sin hacer nada
+    // PASO 20.4 — Un mensaje repetido se confirma sin hacer nada
     private Uni<Void> skipDuplicate(TransferEvent event) {
         log.infof("[IDEMPOTENCY] Duplicate %s skipped (message %s, transfer %s)",
                 event.getClass().getSimpleName(), event.messageId(), event.transferId());
@@ -1214,7 +1552,7 @@ public class TransferEventsConsumer {
 }
 ```
 
-:::info Verifica el bloque E
+:::info Verifica el bloque F
 Ejecuta la petición **1**. En Kafka UI abre `transfers.events`, copia la clave
 y el valor del último `TransferRequested` y publícalo otra vez con
 **Produce Message**, sin cambiar el `messageId`. El log de `accounts` dice
@@ -1222,13 +1560,14 @@ y el valor del último `TransferRequested` y publícalo otra vez con
 Redis Commander está la clave `accounts:processed:<messageId>`.
 :::
 
-## Bloque F · Reintentos y DLQ
+## Bloque G · Reintentos y DLQ
 
 Un mensaje que falla no debe trabar el consumidor ni perderse. Primero se
 reintenta con espera creciente; si sigue fallando, se aparta en un tópico de
-mensajes fallidos (**DLQ**) para revisarlo a mano.
+mensajes fallidos (**DLQ**) para revisarlo a mano. Las reglas de negocio ya
+no llegan hasta aquí: se rechazan en el bloque D.
 
-### PASO 17 · Reintentos en `accounts`
+### PASO 21 · Reintentos en `accounts`
 
 `retry().withBackOff(...)` espera cada vez más entre intentos y vuelve a suscribirse al procesamiento: envía otra vez
 el comando por el bus. Va **dentro** de la idempotencia: un mensaje se marca
@@ -1277,7 +1616,7 @@ public class TransferEventsConsumer {
 
     // Bus interno de Vert.x (API Mutiny)
     private final EventBus eventBus;
-    // PASO 16.1 — Registro de mensajes ya procesados (PASO 14 y 15)
+    // PASO 20.1 — Registro de mensajes ya procesados (PASOS 18 y 19)
     private final IdempotencyStore idempotency;
 
     // Canal de entrada, ligado a transfers.events en application.properties
@@ -1287,14 +1626,14 @@ public class TransferEventsConsumer {
                 event.getClass().getSimpleName(), event.transferId());
         Uni<Void> processing = react(event);
 
-        // PASO 17.1 — Si falla, se reintenta con espera creciente (1 s, 2 s, 4 s...).
+        // PASO 21.1 — Si falla, se reintenta con espera creciente (1 s, 2 s, 4 s...).
         //             Agotados los reintentos, el fallo llega a Kafka: el mensaje va a la DLQ
         processing = processing
                 .onFailure().invoke(e -> log.warnf("[KAFKA] %s failed, retrying (transfer %s): %s",
                         event.getClass().getSimpleName(), event.transferId(), e.getMessage()))
                 .onFailure().retry().withBackOff(Duration.ofSeconds(1)).atMost(3);
 
-        // PASO 16.2 — Idempotencia: un mensaje ya procesado no se vuelve a aplicar
+        // PASO 20.2 — Idempotencia: un mensaje ya procesado no se vuelve a aplicar
         processing = onlyOnce(event, processing);
 
         return processing;
@@ -1308,14 +1647,14 @@ public class TransferEventsConsumer {
             // T3: la red acreditó el destino, se confirma el débito
             case TransferCredited e -> send(AccountEventBusAdapter.CONFIRM_DEBIT,
                     new ConfirmDebitUseCase.Command(e.transferId()));
-            // PASO 9.1 — La red rechazó el crédito: C1, liberar la reserva
+            // PASO 7.1 — La red rechazó el crédito: C1, liberar la reserva
             case CreditRejected e -> send(AccountEventBusAdapter.RELEASE_RESERVATION,
                     new ReleaseReservationUseCase.Command(e.transferId()));
             default -> ignore(event);
         };
     }
 
-    // PASO 16.3 — Se marca como procesado DESPUÉS de procesarlo: si el proceso
+    // PASO 20.3 — Se marca como procesado DESPUÉS de procesarlo: si el proceso
     //             falla, el mensaje no queda marcado y se puede volver a intentar
     private Uni<Void> onlyOnce(TransferEvent event, Uni<Void> processing) {
         return idempotency.isProcessed(event.messageId())
@@ -1324,7 +1663,7 @@ public class TransferEventsConsumer {
                         : processing.call(() -> idempotency.markProcessed(event.messageId())));
     }
 
-    // PASO 16.4 — Un mensaje repetido se confirma sin hacer nada
+    // PASO 20.4 — Un mensaje repetido se confirma sin hacer nada
     private Uni<Void> skipDuplicate(TransferEvent event) {
         log.infof("[IDEMPOTENCY] Duplicate %s skipped (message %s, transfer %s)",
                 event.getClass().getSimpleName(), event.messageId(), event.transferId());
@@ -1343,7 +1682,7 @@ public class TransferEventsConsumer {
 }
 ```
 
-### PASO 18 · DLQ de `transfers.events`
+### PASO 22 · DLQ de `transfers.events`
 
 `failure-strategy=dead-letter-queue` reemplaza a `ignore`.
 
@@ -1352,28 +1691,30 @@ Borra la línea `mp.messaging.incoming.transfers-events.failure-strategy=ignore`
 Agrega al final de `application.properties` de `accounts`:
 
 ```properties title="accounts › resources/application.properties"
-# -- SESION 3 - PASO 18 - Mensajes que no se pueden procesar: DLQ --
-# 18.1 Agotados los reintentos, el mensaje se aparta en transfers.events.dlq
+# -- SESION 3 - PASO 22 - Mensajes que no se pueden procesar: DLQ --
+# 22.1 Agotados los reintentos, el mensaje se aparta en transfers.events.dlq
 mp.messaging.incoming.transfers-events.failure-strategy=dead-letter-queue
 mp.messaging.incoming.transfers-events.dead-letter-queue.topic=transfers.events.dlq
-# 18.2 La DLQ vuelve a escribir el evento ya leido: se serializa otra vez a JSON
+# 22.2 La DLQ vuelve a escribir el evento ya leido: se serializa otra vez a JSON
 mp.messaging.incoming.transfers-events.dead-letter-queue.value.serializer=io.quarkus.kafka.client.serialization.ObjectMapperSerializer
 ```
 
-### PASO 19 · Reintentos en `transfers`
+### PASO 23 · Reintentos en `transfers`
 
 Agrega las líneas resaltadas; el bloque muestra el archivo completo:
 
-```java title="transfers › infrastructure/adapters/in/kafka/AccountEventsConsumer.java" {50-55}
+```java title="transfers › infrastructure/adapters/in/kafka/AccountEventsConsumer.java" {52-57}
 package cja.msa.cr.transfers.infrastructure.adapters.in.kafka;
 
 import cja.msa.cr.transfers.application.port.in.CreditTransferUseCase;
 import cja.msa.cr.transfers.application.port.in.CompleteTransferUseCase;
+import cja.msa.cr.transfers.application.port.in.FailTransferUseCase;
 import cja.msa.cr.transfers.application.port.in.FinishCompensationUseCase;
 import cja.msa.cr.transfers.application.port.out.IdempotencyStore;
 import cja.msa.cr.transfers.infrastructure.adapters.in.eventbus.TransferEventBusAdapter;
 import cja.msa.cr.transfers.infrastructure.contract.AccountEvent;
 import cja.msa.cr.transfers.infrastructure.contract.AccountEvent.DebitConfirmed;
+import cja.msa.cr.transfers.infrastructure.contract.AccountEvent.FundsRejected;
 import cja.msa.cr.transfers.infrastructure.contract.AccountEvent.FundsReserved;
 import cja.msa.cr.transfers.infrastructure.contract.AccountEvent.ReservationReleased;
 import io.smallrye.mutiny.Uni;
@@ -1414,7 +1755,7 @@ public class AccountEventsConsumer {
                 event.getClass().getSimpleName(), event.transferId());
         Uni<Void> processing = react(event);
 
-        // PASO 19.1 — Si falla, se reintenta con espera creciente (1 s, 2 s, 4 s...).
+        // PASO 23.1 — Si falla, se reintenta con espera creciente (1 s, 2 s, 4 s...).
         //             Agotados los reintentos, el fallo llega a Kafka: el mensaje va a la DLQ
         processing = processing
                 .onFailure().invoke(e -> log.warnf("[KAFKA] %s failed, retrying (transfer %s): %s",
@@ -1435,9 +1776,12 @@ public class AccountEventsConsumer {
             // El débito quedó confirmado: se cierra la saga
             case DebitConfirmed e -> send(TransferEventBusAdapter.COMPLETE,
                     new CompleteTransferUseCase.Command(e.transferId()));
-            // PASO 13.1 — La reserva volvió al disponible: se cierra la compensación
+            // PASO 11.1 — La reserva volvió al disponible: se cierra la compensación
             case ReservationReleased e -> send(TransferEventBusAdapter.FINISH_COMPENSATION,
                     new FinishCompensationUseCase.Command(e.transferId()));
+            // PASO 17.1 — accounts rechazó la reserva: no se movió dinero, la saga falla
+            case FundsRejected e -> send(TransferEventBusAdapter.FAIL,
+                    new FailTransferUseCase.Command(e.transferId(), e.reason()));
             default -> ignore(event);
         };
     }
@@ -1469,22 +1813,22 @@ public class AccountEventsConsumer {
 }
 ```
 
-### PASO 20 · DLQ de `accounts.events`
+### PASO 24 · DLQ de `accounts.events`
 
 Borra la línea `mp.messaging.incoming.accounts-events.failure-strategy=ignore` de `application.properties` de `transfers`.
 
 Agrega al final de `application.properties` de `transfers`:
 
 ```properties title="transfers › resources/application.properties"
-# -- SESION 3 - PASO 20 - Mensajes que no se pueden procesar: DLQ --
-# 20.1 Agotados los reintentos, el mensaje se aparta en accounts.events.dlq
+# -- SESION 3 - PASO 24 - Mensajes que no se pueden procesar: DLQ --
+# 24.1 Agotados los reintentos, el mensaje se aparta en accounts.events.dlq
 mp.messaging.incoming.accounts-events.failure-strategy=dead-letter-queue
 mp.messaging.incoming.accounts-events.dead-letter-queue.topic=accounts.events.dlq
-# 20.2 La DLQ vuelve a escribir el evento ya leido: se serializa otra vez a JSON
+# 24.2 La DLQ vuelve a escribir el evento ya leido: se serializa otra vez a JSON
 mp.messaging.incoming.accounts-events.dead-letter-queue.value.serializer=io.quarkus.kafka.client.serialization.ObjectMapperSerializer
 ```
 
-:::info Verifica el bloque F
+:::info Verifica el bloque G
 En Kafka UI publica en `accounts.events` un evento de una transferencia que no
 existe, con clave `no-existe-1`:
 
@@ -1497,6 +1841,444 @@ El log de `transfers` muestra cuatro veces
 intentos. Después el mensaje aparece en `accounts.events.dlq`, con la
 causa en la cabecera `dead-letter-reason`, y el consumidor sigue con el
 siguiente mensaje.
+
+Del otro lado, publica en `transfers.events` un crédito de una transferencia
+sin reserva, con clave `no-existe-2`:
+
+```json
+{"type":"TransferCredited","messageId":"dlq-demo-2","transferId":"no-existe-2","networkReference":"RP-demo"}
+```
+
+`accounts` reintenta `No reservation for transfer no-existe-2` y aparta el
+mensaje en `transfers.events.dlq`.
+:::
+
+## Bloque H · Outbox en `transfers` y `accounts`
+
+Hoy cada servicio guarda su cambio y publica en Kafka en el mismo método: si Kafka no está, el `POST` falla o el evento se pierde. Con el outbox,
+el evento es una fila más de la transacción y un relevo lo publica después.
+
+### PASO 25 · Relevo del outbox
+
+La tabla `outbox_event` ya existe. El relevo corre cada segundo, toma las filas
+sin `published_at` en orden de creación, las publica con la clave
+`transferId` y las marca. Si Kafka no responde, las filas siguen pendientes
+para la próxima vuelta. `skipExecutionIf` evita que corra mientras la
+aplicación arranca, antes de que existan los canales de Kafka.
+
+Crea el archivo en `transfers`:
+
+```java title="transfers › infrastructure/adapters/out/outbox/OutboxRelay.java"
+package cja.msa.cr.transfers.infrastructure.adapters.out.outbox;
+
+import cja.msa.cr.transfers.infrastructure.adapters.out.outbox.entity.OutboxEventEntity;
+import cja.msa.cr.transfers.infrastructure.contract.TransferEvent;
+import io.quarkus.hibernate.reactive.panache.common.WithTransaction;
+import io.quarkus.scheduler.Scheduled;
+import io.smallrye.mutiny.Multi;
+import io.smallrye.mutiny.Uni;
+import io.smallrye.reactive.messaging.MutinyEmitter;
+import io.smallrye.reactive.messaging.kafka.api.OutgoingKafkaRecordMetadata;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import org.eclipse.microprofile.reactive.messaging.Channel;
+import org.eclipse.microprofile.reactive.messaging.Message;
+import org.jboss.logging.Logger;
+
+import java.time.Instant;
+
+/**
+ * ════════════════════════════════════════════════════════════════
+ * SESIÓN 3 · PASO 25 · transfers-service
+ * Relevo del outbox: publica en Kafka los eventos pendientes.
+ * ════════════════════════════════════════════════════════════════
+ * Cada segundo lee la tabla outbox y publica lo que falta, en orden. Si
+ * Kafka no responde, los eventos esperan en la tabla: no se pierde ninguno.
+ * Puede publicar un evento dos veces (si falla justo antes del commit): por
+ * eso los consumidores son idempotentes.
+ */
+@ApplicationScoped
+public class OutboxRelay {
+
+    private static final Logger log = Logger.getLogger(OutboxRelay.class);
+    private static final int BATCH_SIZE = 50;
+
+    // PASO 25.1 — Lee la tabla outbox y publica con el emisor del canal transfers-events
+    @Inject
+    OutboxEventRepository outbox;
+    @Inject
+    @Channel("transfers-events")
+    MutinyEmitter<TransferEvent> emitter;
+
+    // PASO 25.2 — Cada segundo (cuando la aplicación ya arrancó), en una transacción:
+    //            tomar los pendientes, del más viejo al más nuevo, y publicarlos en orden
+    @Scheduled(every = "1s", concurrentExecution = Scheduled.ConcurrentExecution.SKIP,
+            skipExecutionIf = Scheduled.ApplicationNotRunning.class)
+    @WithTransaction
+    Uni<Void> relay() {
+        return outbox.findPending(BATCH_SIZE)
+                .onItem().transformToMulti(rows -> Multi.createFrom().iterable(rows))
+                .onItem().transformToUniAndConcatenate(this::publish)
+                .collect().last()
+                .replaceWithVoid()
+                // PASO 25.3 — Kafka no responde: lo que no salió sigue pendiente para la próxima vuelta
+                .onFailure().invoke(e -> log.warnf("[OUTBOX] Kafka unavailable, events stay pending: %s", e.getMessage()))
+                .onFailure().recoverWithNull();
+    }
+
+    // PASO 25.4 — Publicar con la clave de siempre (transferId) y marcar la fila como publicada
+    private Uni<Void> publish(OutboxEventEntity row) {
+        Message<TransferEvent> message = Message.of(outbox.toEvent(row))
+                .addMetadata(OutgoingKafkaRecordMetadata.<String>builder()
+                        .withKey(row.getAggregateId())
+                        .build());
+        log.infof("[OUTBOX] -> transfers.events %s (transfer %s)", row.getEventType(), row.getAggregateId());
+        return emitter.sendMessage(message)
+                .invoke(() -> row.setPublishedAt(Instant.now()));
+    }
+}
+```
+
+### PASO 26 · Publicar al outbox en lugar de a Kafka
+
+El nuevo adaptador implementa el mismo puerto `TransferEventPublisher`, con los
+tres eventos: los casos de uso no cambian. Como guarda en la transacción del
+caso de uso, la transferencia y su evento se guardan juntos o no se guarda
+nada.
+
+Crea el archivo en `transfers`:
+
+```java title="transfers › infrastructure/adapters/out/outbox/OutboxTransferEventPublisher.java"
+package cja.msa.cr.transfers.infrastructure.adapters.out.outbox;
+
+import cja.msa.cr.transfers.application.port.out.TransferEventPublisher;
+import cja.msa.cr.transfers.domain.model.Transfer;
+import cja.msa.cr.transfers.infrastructure.contract.TransferEvent;
+import io.smallrye.mutiny.Uni;
+import jakarta.enterprise.context.ApplicationScoped;
+import lombok.RequiredArgsConstructor;
+import org.jboss.logging.Logger;
+
+import java.util.UUID;
+
+/**
+ * ════════════════════════════════════════════════════════════════
+ * SESIÓN 3 · PASO 26 · transfers-service
+ * Adaptador de salida: los eventos van a la tabla outbox, no a Kafka.
+ * ════════════════════════════════════════════════════════════════
+ * Implementa el mismo puerto que el adaptador de Kafka: los casos de uso
+ * no cambian. El evento se guarda en la transacción del caso de uso y el
+ * relevo lo publica después.
+ */
+@ApplicationScoped
+@RequiredArgsConstructor
+public class OutboxTransferEventPublisher implements TransferEventPublisher {
+
+    private static final Logger log = Logger.getLogger(OutboxTransferEventPublisher.class);
+
+    // PASO 26.1 — La tabla outbox en lugar del emisor de Kafka
+    private final OutboxEventRepository outbox;
+
+    // PASO 26.2 — Traducir la transferencia al evento del contrato: TransferRequested
+    @Override
+    public Uni<Void> transferRequested(Transfer t) {
+        return save(new TransferEvent.TransferRequested(
+                UUID.randomUUID().toString(), t.getId(),
+                t.getSourceAccount(), t.getTargetAccount(), t.getAmount()));
+    }
+
+    // PASO 26.3 — Traducir la transferencia al evento del contrato: TransferCredited
+    @Override
+    public Uni<Void> transferCredited(Transfer t) {
+        return save(new TransferEvent.TransferCredited(
+                UUID.randomUUID().toString(), t.getId(), t.getNetworkReference()));
+    }
+
+    // PASO 26.4 — Traducir la transferencia al evento del contrato: CreditRejected
+    @Override
+    public Uni<Void> creditRejected(Transfer t) {
+        return save(new TransferEvent.CreditRejected(
+                UUID.randomUUID().toString(), t.getId(), t.getReason()));
+    }
+
+    // PASO 26.5 — Guardar el evento en la transacción del caso de uso: se guarda
+    //            junto con la transferencia o no se guarda nada
+    private Uni<Void> save(TransferEvent event) {
+        log.infof("[OUTBOX] saved %s (transfer %s)", event.getClass().getSimpleName(), event.transferId());
+        return outbox.append(event);
+    }
+}
+```
+
+El adaptador de Kafka no se borra: queda en el proyecto para comparar cómo se
+publicaba antes y cómo se publica ahora. `@Deprecated` avisa que ya no se usa y
+`@Alternative` lo deja fuera de la inyección; sin esa anotación, Quarkus
+encuentra dos implementaciones del puerto y no arranca.
+
+Agrega las líneas resaltadas; el bloque muestra el archivo completo:
+
+```java title="transfers › infrastructure/adapters/out/kafka/KafkaTransferEventPublisher.java" {27-30}
+package cja.msa.cr.transfers.infrastructure.adapters.out.kafka;
+
+import cja.msa.cr.transfers.application.port.out.TransferEventPublisher;
+import cja.msa.cr.transfers.domain.model.Transfer;
+import cja.msa.cr.transfers.infrastructure.contract.TransferEvent;
+import io.smallrye.mutiny.Uni;
+import io.smallrye.reactive.messaging.MutinyEmitter;
+import io.smallrye.reactive.messaging.kafka.api.OutgoingKafkaRecordMetadata;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Alternative;
+import jakarta.inject.Inject;
+import org.eclipse.microprofile.reactive.messaging.Channel;
+import org.eclipse.microprofile.reactive.messaging.Message;
+import org.jboss.logging.Logger;
+
+import java.util.UUID;
+
+/**
+ * ════════════════════════════════════════════════════════════════
+ * SESIÓN 2 · PASO 3 · transfers-service
+ * Adaptador de salida: publica los eventos de transferencias en Kafka.
+ * ════════════════════════════════════════════════════════════════
+ * Implementa TransferEventPublisher con un emisor del canal
+ * "transfers-events", ligado al tópico transfers.events en application.properties.
+ */
+@ApplicationScoped
+// PASO 26.6 — Reemplazado por OutboxTransferEventPublisher. Se conserva para
+//             comparar ambas versiones; @Alternative lo deja fuera de la inyección
+@Alternative
+@Deprecated(since = "session3")
+public class KafkaTransferEventPublisher implements TransferEventPublisher {
+
+    private static final Logger log = Logger.getLogger(KafkaTransferEventPublisher.class);
+
+    // Emisor reactivo del canal de salida
+    @Inject
+    @Channel("transfers-events")
+    MutinyEmitter<TransferEvent> emitter;
+
+    // Traducir la transferencia al evento del contrato: TransferRequested
+    @Override
+    public Uni<Void> transferRequested(Transfer t) {
+        return publish(new TransferEvent.TransferRequested(
+                UUID.randomUUID().toString(), t.getId(),
+                t.getSourceAccount(), t.getTargetAccount(), t.getAmount()));
+    }
+
+    // Traducir la transferencia al evento del contrato: TransferCredited
+    @Override
+    public Uni<Void> transferCredited(Transfer t) {
+        return publish(new TransferEvent.TransferCredited(
+                UUID.randomUUID().toString(), t.getId(), t.getNetworkReference()));
+    }
+
+    // PASO 1.2 — Traducir la transferencia al evento del contrato: CreditRejected
+    @Override
+    public Uni<Void> creditRejected(Transfer t) {
+        return publish(new TransferEvent.CreditRejected(
+                UUID.randomUUID().toString(), t.getId(), t.getReason()));
+    }
+
+    // Clave del mensaje = transferId: todos los eventos de una
+    // transferencia caen en la misma partición y llegan en orden
+    private Uni<Void> publish(TransferEvent event) {
+        Message<TransferEvent> message = Message.of(event)
+                .addMetadata(OutgoingKafkaRecordMetadata.<String>builder()
+                        .withKey(event.transferId())
+                        .build());
+        log.infof("[KAFKA] -> transfers.events %s (transfer %s)",
+                event.getClass().getSimpleName(), event.transferId());
+        return emitter.sendMessage(message);
+    }
+}
+```
+
+### PASO 27 · `accounts` también publica al outbox
+
+La tabla `outbox_event` y el relevo de `accounts` ya existen: falta el
+adaptador. Es el mismo del PASO 26, con los cuatro eventos de `accounts`.
+
+Crea el archivo en `accounts`:
+
+```java title="accounts › infrastructure/adapters/out/outbox/OutboxAccountEventPublisher.java"
+package cja.msa.cr.accounts.infrastructure.adapters.out.outbox;
+
+import cja.msa.cr.accounts.application.port.out.AccountEventPublisher;
+import cja.msa.cr.accounts.domain.model.Reservation;
+import cja.msa.cr.accounts.infrastructure.contract.AccountEvent;
+import io.smallrye.mutiny.Uni;
+import jakarta.enterprise.context.ApplicationScoped;
+import lombok.RequiredArgsConstructor;
+import org.jboss.logging.Logger;
+
+import java.math.BigDecimal;
+import java.util.UUID;
+
+/**
+ * ════════════════════════════════════════════════════════════════
+ * SESIÓN 3 · PASO 27 · accounts-service
+ * Adaptador de salida: los eventos de cuentas van a la tabla outbox, no a Kafka.
+ * ════════════════════════════════════════════════════════════════
+ * Implementa el mismo puerto que el adaptador de Kafka: los casos de uso
+ * no cambian. El evento se guarda en la transacción del caso de uso y el
+ * relevo lo publica después en accounts.events.
+ */
+@ApplicationScoped
+@RequiredArgsConstructor
+public class OutboxAccountEventPublisher implements AccountEventPublisher {
+
+    private static final Logger log = Logger.getLogger(OutboxAccountEventPublisher.class);
+
+    // PASO 27.1 — La tabla outbox en lugar del emisor de Kafka
+    private final OutboxEventRepository outbox;
+
+    // PASO 27.2 — Traducir la reserva al evento del contrato: FundsReserved
+    @Override
+    public Uni<Void> fundsReserved(Reservation reservation) {
+        return save(new AccountEvent.FundsReserved(
+                UUID.randomUUID().toString(), reservation.getTransferId(),
+                reservation.getAccountNumber(), reservation.getAmount()));
+    }
+
+    // PASO 27.3 — Traducir la reserva al evento del contrato: DebitConfirmed
+    @Override
+    public Uni<Void> debitConfirmed(Reservation reservation) {
+        return save(new AccountEvent.DebitConfirmed(
+                UUID.randomUUID().toString(), reservation.getTransferId(),
+                reservation.getAccountNumber(), reservation.getAmount()));
+    }
+
+    // PASO 27.4 — Traducir la reserva al evento del contrato: ReservationReleased
+    @Override
+    public Uni<Void> reservationReleased(Reservation reservation) {
+        return save(new AccountEvent.ReservationReleased(
+                UUID.randomUUID().toString(), reservation.getTransferId(),
+                reservation.getAccountNumber(), reservation.getAmount()));
+    }
+
+    // PASO 27.5 — Traducir el rechazo al evento del contrato: FundsRejected
+    @Override
+    public Uni<Void> fundsRejected(String transferId, String sourceAccount, BigDecimal amount, String reason) {
+        return save(new AccountEvent.FundsRejected(
+                UUID.randomUUID().toString(), transferId, sourceAccount, amount, reason));
+    }
+
+    // PASO 27.6 — Guardar el evento en la transacción del caso de uso: se
+    //             guarda junto con la reserva o no se guarda nada
+    private Uni<Void> save(AccountEvent event) {
+        log.infof("[OUTBOX] saved %s (transfer %s)", event.getClass().getSimpleName(), event.transferId());
+        return outbox.append(event);
+    }
+}
+```
+
+Igual que en `transfers`, el adaptador de Kafka se depreca en lugar de
+borrarse.
+
+Agrega las líneas resaltadas; el bloque muestra el archivo completo:
+
+```java title="accounts › infrastructure/adapters/out/kafka/KafkaAccountEventPublisher.java" {28-31}
+package cja.msa.cr.accounts.infrastructure.adapters.out.kafka;
+
+import cja.msa.cr.accounts.application.port.out.AccountEventPublisher;
+import cja.msa.cr.accounts.domain.model.Reservation;
+import cja.msa.cr.accounts.infrastructure.contract.AccountEvent;
+import io.smallrye.mutiny.Uni;
+import io.smallrye.reactive.messaging.MutinyEmitter;
+import io.smallrye.reactive.messaging.kafka.api.OutgoingKafkaRecordMetadata;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Alternative;
+import jakarta.inject.Inject;
+import org.eclipse.microprofile.reactive.messaging.Channel;
+import org.eclipse.microprofile.reactive.messaging.Message;
+import org.jboss.logging.Logger;
+
+import java.math.BigDecimal;
+import java.util.UUID;
+
+/**
+ * ════════════════════════════════════════════════════════════════
+ * SESIÓN 2 · PASO 7 · accounts-service
+ * Adaptador de salida: publica los eventos de cuentas en Kafka.
+ * ════════════════════════════════════════════════════════════════
+ * Implementa AccountEventPublisher con un emisor del canal "accounts-events",
+ * ligado al tópico accounts.events en application.properties.
+ */
+@ApplicationScoped
+// PASO 27.7 — Reemplazado por OutboxAccountEventPublisher. Se conserva para
+//             comparar ambas versiones; @Alternative lo deja fuera de la inyección
+@Alternative
+@Deprecated(since = "session3")
+public class KafkaAccountEventPublisher implements AccountEventPublisher {
+
+    private static final Logger log = Logger.getLogger(KafkaAccountEventPublisher.class);
+
+    // Emisor reactivo del canal de salida
+    @Inject
+    @Channel("accounts-events")
+    MutinyEmitter<AccountEvent> emitter;
+
+    // Traducir la reserva al evento del contrato: FundsReserved
+    @Override
+    public Uni<Void> fundsReserved(Reservation reservation) {
+        return publish(new AccountEvent.FundsReserved(
+                UUID.randomUUID().toString(), reservation.getTransferId(),
+                reservation.getAccountNumber(), reservation.getAmount()));
+    }
+
+    // Traducir la reserva al evento del contrato: DebitConfirmed
+    @Override
+    public Uni<Void> debitConfirmed(Reservation reservation) {
+        return publish(new AccountEvent.DebitConfirmed(
+                UUID.randomUUID().toString(), reservation.getTransferId(),
+                reservation.getAccountNumber(), reservation.getAmount()));
+    }
+
+    // PASO 4.2 — Traducir la reserva al evento del contrato: ReservationReleased
+    @Override
+    public Uni<Void> reservationReleased(Reservation reservation) {
+        return publish(new AccountEvent.ReservationReleased(
+                UUID.randomUUID().toString(), reservation.getTransferId(),
+                reservation.getAccountNumber(), reservation.getAmount()));
+    }
+
+    // PASO 12.2 — Traducir el rechazo al evento del contrato: FundsRejected
+    @Override
+    public Uni<Void> fundsRejected(String transferId, String sourceAccount, BigDecimal amount, String reason) {
+        return publish(new AccountEvent.FundsRejected(
+                UUID.randomUUID().toString(), transferId, sourceAccount, amount, reason));
+    }
+
+    // Clave del mensaje = transferId: todos los eventos de una
+    // transferencia caen en la misma partición y llegan en orden
+    private Uni<Void> publish(AccountEvent event) {
+        Message<AccountEvent> message = Message.of(event)
+                .addMetadata(OutgoingKafkaRecordMetadata.<String>builder()
+                        .withKey(event.transferId())
+                        .build());
+        log.infof("[KAFKA] -> accounts.events %s (transfer %s)",
+                event.getClass().getSimpleName(), event.transferId());
+        return emitter.sendMessage(message);
+    }
+}
+```
+
+:::info Verifica el bloque H
+Ejecuta la petición **1**. El log de `transfers` muestra
+`[OUTBOX] saved TransferRequested` y, menos de un segundo después,
+`[OUTBOX] -> transfers.events`; el de `accounts`, `[OUTBOX] saved FundsReserved`
+y `[OUTBOX] -> accounts.events`. La saga termina `COMPLETED`, como antes.
+
+Ahora apaga Kafka con `docker stop saga-kafka` y repite la petición: a los 30
+segundos responde `202` con `INITIATED`, sin error. La fila espera en la tabla:
+
+```bash
+docker exec saga-postgres psql -U saga -d db_cr_transfers -c "select event_type, published_at from outbox_event"
+```
+
+`published_at` está vacío: el relevo espera la confirmación de Kafka. Con
+`docker start saga-kafka`, en menos de un minuto la fila se publica y la saga
+termina `COMPLETED`.
 :::
 
 ## Verificación final
@@ -1506,36 +2288,36 @@ siguiente mensaje.
 | Camino feliz | `GET /transfers/{id}` | `COMPLETED`, eventos publicados desde el outbox |
 | Crédito rechazado | `GET /transfers/{id}` | `COMPENSATED` con `reason` `ACCOUNT_NOT_FOUND` |
 | Saldo origen | `GET /accounts/001-0001` | La petición **3** no cambia el saldo: la reserva se liberó |
-| Kafka caído | `POST /transfers` | `202`; el evento sale cuando Kafka vuelve |
+| Sin saldo | `GET /transfers/{id}` | `FAILED` con `reason` `Insufficient funds ...`; `001-0003` sin cambios |
 | Mensaje repetido | Log de `accounts` | `[IDEMPOTENCY] Duplicate ... skipped`, saldo sin cambio |
 | Mensaje imposible | Kafka UI | Cuatro intentos y el mensaje en la `.dlq` |
+| Kafka caído | `POST /transfers` | `202` a los 30 s; el evento sale cuando Kafka vuelve |
 
 ## Lo que todavía falta
 
-Ejecuta la petición **4** (`targetAccount` = `SLOW-002-1234567890`). El primer
+Ejecuta la petición **5** (`targetAccount` = `SLOW-002-1234567890`). El primer
 intento termina en timeout, pero red-pagos ya registró el crédito. El reintento
 manda la misma clave (`transferId`), red-pagos devuelve el crédito ya hecho y la
 saga termina `COMPLETED`. Reintentar funciona porque la red es idempotente.
 
-Ahora la petición **5**: `001-0003` tiene `50.00` y pide `500.00`. `accounts`
-reintenta una regla de negocio que nunca va a cambiar, aparta el mensaje en
-`transfers.events.dlq` y nadie avisa a `transfers`: la transferencia se queda en
-`INITIATED`.
+Ahora detén `accounts` y ejecuta la petición **1**: la transferencia queda en
+`INITIATED` y nadie mide cuánto lleva esperando. Cuando `accounts` vuelve, lee
+el mensaje pendiente y la saga sigue; si no vuelve, nadie se entera.
 
 | Problema que se ve hoy | Lo resuelve |
 |---|---|
 | Para saber en qué va una transferencia hay que leer los logs de dos servicios | Sesión 4: orquestador con máquina de estados explícita |
-| Sin saldo suficiente, la saga no termina y se reintenta una regla de negocio | Sesiones 4 y 5: el orquestador falla la saga de forma explícita |
-| Si la red no responde en ningún intento, la saga queda a medias | Sesión 5: timeouts por paso y recuperación |
+| Si un servicio no responde, la saga espera sin límite y nadie lo nota | Sesión 5: timeouts por paso y recuperación |
 | Los mensajes de la DLQ se revisan a mano | Sesión 6: fallos y observabilidad |
 
 ## Si algo falla
 
 | Síntoma | Causa probable | Solución |
 |---|---|---|
-| `Ambiguous dependencies for type TransferEventPublisher` | Quedan dos implementaciones del puerto | Borra `KafkaTransferEventPublisher` (PASO 2) |
-| `SRMSG00019: Unable to connect an emitter` en el primer segundo | El relevo corrió antes de que existieran los canales | Agrega `skipExecutionIf = Scheduled.ApplicationNotRunning.class` (PASO 1.2) |
-| La transferencia se queda en `COMPENSATING` | `accounts` no reacciona a `CreditRejected` o `transfers` no reacciona a `ReservationReleased` | Revisa los PASOS 9 y 13 |
+| La transferencia se queda en `COMPENSATING` | `accounts` no reacciona a `CreditRejected` o `transfers` no reacciona a `ReservationReleased` | Revisa los PASOS 7 y 11 |
+| Sin saldo, la transferencia se queda en `INITIATED` | `accounts` no rechaza la reserva o `transfers` no reacciona a `FundsRejected` | Revisa los PASOS 13 y 17 |
 | El duplicado se procesa dos veces | El valor publicado tiene otro `messageId` | Copia el valor completo del mensaje original |
 | `Connection refused` a `localhost:6379` | Redis no está arriba o el puerto está ocupado | `docker compose ps`; ver "Puertos ocupados" en el README de saga-infra |
-| La DLQ sigue vacía | Los reintentos siguen corriendo, o quedó `failure-strategy=ignore` | Espera unos 10 segundos; revisa los PASOS 18 y 20 |
+| La DLQ sigue vacía | Los reintentos siguen corriendo, o quedó `failure-strategy=ignore` | Espera unos 10 segundos; revisa los PASOS 22 y 24 |
+| `Ambiguous dependencies for type TransferEventPublisher` (o `AccountEventPublisher`) | El adaptador de Kafka sigue activo junto al outbox | Agrega `@Alternative` al adaptador de Kafka (PASOS 26.6 y 27.7) |
+| `SRMSG00019: Unable to connect an emitter` en el primer segundo | El relevo corrió antes de que existieran los canales | Agrega `skipExecutionIf = Scheduled.ApplicationNotRunning.class` (PASO 25.2) |

@@ -24,12 +24,14 @@ parte.
 |---|---|---|
 | `CreditRejected` | `transfers`, al recibir `422` de red-pagos | `accounts` ejecuta C1: libera la reserva |
 | `ReservationReleased` | `accounts`, al liberar | `transfers` cierra la saga en `COMPENSATED` |
+| `FundsRejected` | `accounts`, si no hay saldo o la cuenta no existe | `transfers` cierra la saga en `FAILED`: no hay nada que compensar |
 
 | Estado de `Transfer` | Significa |
 |---|---|
 | `FUNDS_RESERVED` | `accounts` reservó; falta acreditar |
 | `COMPENSATING` | La red rechazó; se espera la liberación de la reserva |
 | `COMPENSATED` | El dinero volvió al disponible: fin de la saga |
+| `FAILED` | `accounts` rechazó la reserva: no se movió dinero, fin de la saga |
 
 :::tip Compensar no es borrar
 C1 no elimina la reserva: la pasa a `RELEASED` y devuelve el monto al
@@ -49,6 +51,7 @@ resolverse solo.
 | Fallo | Ejemplo | Qué se hace |
 |---|---|---|
 | Rechazo de negocio | `422 ACCOUNT_NOT_FOUND` | Compensar, sin reintentar |
+| Rechazo de negocio antes de mover dinero | Sin saldo en `accounts` | Publicar `FundsRejected`; la saga termina `FAILED` |
 | Fallo técnico | Timeout, conexión rechazada | Reintentar; si persiste, DLQ |
 
 </TabItem>

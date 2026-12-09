@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark light">
   <meta name="generator" content="archify 3.3.4">
   <meta name="archify-reader-contract" content="declared-wide-v1">
-  <title>Compensación por coreografía: qué bloque de pasos programa cada flecha · Diagrama</title>
+  <title>Compensación y rechazo por coreografía: qué bloque de pasos programa cada flecha · Diagrama</title>
   <script>
     // Resolve the theme before first paint so light-preference users don't
     // see a dark flash. The toolbar script below re-applies with UI state.
@@ -6209,7 +6209,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
            data-preset-badge-blueprint="PLANO / REV 01"
            data-preset-badge-editorial="EDITORIAL / NOTA DE CAMPO">
         <div class="pulse-dot"></div>
-        <h1>Compensación por coreografía: qué bloque de pasos programa cada flecha</h1>
+        <h1>Compensación y rechazo por coreografía: qué bloque de pasos programa cada flecha</h1>
       </div>
     </div>
 
@@ -6220,8 +6220,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     <!-- Main Diagram -->
     <div class="diagram-container" data-detail-level="read"
          data-preset-badge-editorial-plate="ARCHIFY / LÁMINA 04">
-      <svg viewBox="0 0 920 716" data-sequence-column-fit="spread" data-reader-fit="width-first" role="img" lang="es" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-motion-choreography="sequence">
-        <title id="archify-diagram-title">Compensación por coreografía: qué bloque de pasos programa cada flecha</title>
+      <svg viewBox="0 0 920 960" data-sequence-column-fit="spread" data-reader-fit="width-first" role="img" lang="es" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-motion-choreography="sequence">
+        <title id="archify-diagram-title">Compensación y rechazo por coreografía: qué bloque de pasos programa cada flecha</title>
         <desc id="archify-diagram-description">Un diagrama de secuencia generado por Archify.</desc>
         <!-- Definitions -->
         <defs>
@@ -6246,20 +6246,22 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <rect width="100%" height="100%" fill="url(#grid)" />
 
         <!-- Time Segments -->
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="segment" data-composition-frame-id="0" x="48" y="150" width="824" height="60" rx="10" class="c-lane" stroke-width="1"/>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="segment" data-composition-frame-id="0" x="48" y="450" width="824" height="16" rx="10" class="c-lane" stroke-width="1"/>
 
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="segment" data-composition-frame-id="1" x="48" y="450" width="824" height="16" rx="10" class="c-lane" stroke-width="1"/>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="segment" data-composition-frame-id="1" x="48" y="496" width="824" height="60" rx="10" class="c-lane" stroke-width="1"/>
 
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="segment" data-composition-frame-id="2" x="48" y="496" width="824" height="60" rx="10" class="c-lane" stroke-width="1"/>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="segment" data-composition-frame-id="2" x="48" y="586" width="824" height="24" rx="10" class="c-lane" stroke-width="1"/>
 
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="segment" data-composition-frame-id="3" x="48" y="586" width="824" height="24" rx="10" class="c-lane" stroke-width="1"/>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="segment" data-composition-frame-id="3" x="48" y="785" width="824" height="16" rx="10" class="c-lane" stroke-width="1"/>
+
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="segment" data-composition-frame-id="4" x="48" y="830" width="824" height="20" rx="10" class="c-lane" stroke-width="1"/>
 
         <!-- Lifelines -->
-        <path d="M 129.5 142 L 129.5 620" class="a-default" stroke-width="0.8" stroke-dasharray="3,7"/>
-        <path d="M 300.25 142 L 300.25 620" class="a-default" stroke-width="0.8" stroke-dasharray="3,7"/>
-        <path d="M 471 142 L 471 620" class="a-default" stroke-width="0.8" stroke-dasharray="3,7"/>
-        <path d="M 641.75 142 L 641.75 620" class="a-default" stroke-width="0.8" stroke-dasharray="3,7"/>
-        <path d="M 812.5 142 L 812.5 620" class="a-default" stroke-width="0.8" stroke-dasharray="3,7"/>
+        <path d="M 129.5 142 L 129.5 864" class="a-default" stroke-width="0.8" stroke-dasharray="3,7"/>
+        <path d="M 300.25 142 L 300.25 864" class="a-default" stroke-width="0.8" stroke-dasharray="3,7"/>
+        <path d="M 471 142 L 471 864" class="a-default" stroke-width="0.8" stroke-dasharray="3,7"/>
+        <path d="M 641.75 142 L 641.75 864" class="a-default" stroke-width="0.8" stroke-dasharray="3,7"/>
+        <path d="M 812.5 142 L 812.5 864" class="a-default" stroke-width="0.8" stroke-dasharray="3,7"/>
 
         <!-- Activations -->
 
@@ -6271,7 +6273,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <rect x="146.175" y="140" width="137.39999999999998" height="18" rx="3" class="c-mask"/>
           <text x="214.875" y="150" class="t-edge-emphasis" font-size="11" text-anchor="middle">1 · POST /transfers</text>
         </g>
-        <text data-detail="context" x="148.5" y="178" class="t-muted" font-size="7">transferencia + evento al outbox</text>
+        <text data-detail="context" x="148.5" y="178" class="t-muted" font-size="8.5">estado INITIATED</text>
         </g>
 
         <g data-edge-from="transf" data-edge-to="kafka" data-edge-label="2 · TransferRequested" data-edge-key="1" data-edge-id="m2">
@@ -6280,7 +6282,6 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <rect x="310.325" y="184" width="150.6" height="18" rx="3" class="c-mask"/>
           <text x="385.625" y="194" class="t-edge-dashed" font-size="11" text-anchor="middle">2 · TransferRequested</text>
         </g>
-        <text data-detail="context" x="319.25" y="222" class="t-muted" font-size="7">lo publica el relevo</text>
         </g>
 
         <g data-edge-from="kafka" data-edge-to="cuentas" data-edge-label="3 · TransferRequested" data-edge-key="2" data-edge-id="m3">
@@ -6289,7 +6290,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <rect x="481.075" y="230" width="150.6" height="18" rx="3" class="c-mask"/>
           <text x="556.375" y="240" class="t-edge-dashed" font-size="11" text-anchor="middle">3 · TransferRequested</text>
         </g>
-        <text data-detail="context" x="490" y="268" class="t-muted" font-size="7">reserva una sola vez</text>
+        <text data-detail="context" x="490" y="268" class="t-muted" font-size="8.5">hay saldo: reserva</text>
         </g>
 
         <g data-edge-from="cuentas" data-edge-to="kafka" data-edge-label="4 · FundsReserved" data-edge-key="3" data-edge-id="m4">
@@ -6306,7 +6307,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <rect x="323.525" y="320" width="124.19999999999999" height="18" rx="3" class="c-mask"/>
           <text x="385.625" y="330" class="t-edge-dashed" font-size="11" text-anchor="middle">5 · FundsReserved</text>
         </g>
-        <text data-detail="context" x="319.25" y="358" class="t-muted" font-size="7">estado FUNDS_RESERVED</text>
+        <text data-detail="context" x="319.25" y="358" class="t-muted" font-size="8.5">estado FUNDS_RESERVED</text>
         </g>
 
         <g data-edge-from="transf" data-edge-to="red" data-edge-label="6 · POST /credits" data-edge-key="5" data-edge-id="m6">
@@ -6331,7 +6332,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <rect x="320.225" y="440" width="130.8" height="18" rx="3" class="c-mask"/>
           <text x="385.625" y="450" class="t-edge-security" font-size="11" text-anchor="middle">8 · CreditRejected</text>
         </g>
-        <text data-detail="context" x="319.25" y="478" class="t-muted" font-size="7">estado COMPENSATING</text>
+        <rect data-detail="context" data-graph-role="message-note-background" x="317.25" y="465.8" width="100.89999999999999" height="18.19999999999999" rx="2" class="c-mask" pointer-events="none"/>
+        <text data-detail="context" x="319.25" y="478" class="t-muted" font-size="8.5">estado COMPENSATING</text>
         </g>
 
         <g data-edge-from="kafka" data-edge-to="cuentas" data-edge-label="9 · CreditRejected" data-edge-key="8" data-edge-id="m9">
@@ -6340,7 +6342,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <rect x="490.975" y="486" width="130.8" height="18" rx="3" class="c-mask"/>
           <text x="556.375" y="496" class="t-edge-security" font-size="11" text-anchor="middle">9 · CreditRejected</text>
         </g>
-        <text data-detail="context" x="490" y="524" class="t-muted" font-size="7">C1: libera la reserva</text>
+        <text data-detail="context" x="490" y="524" class="t-muted" font-size="8.5">C1: libera la reserva</text>
         </g>
 
         <g data-edge-from="cuentas" data-edge-to="kafka" data-edge-label="10 · ReservationReleased" data-edge-key="9" data-edge-id="m10">
@@ -6357,26 +6359,73 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <rect x="300.425" y="576" width="170.39999999999998" height="18" rx="3" class="c-mask"/>
           <text x="385.625" y="586" class="t-edge-dashed" font-size="11" text-anchor="middle">11 · ReservationReleased</text>
         </g>
-        <rect data-detail="context" data-graph-role="message-note-background" x="317.25" y="603.6" width="79.6" height="16.399999999999977" rx="2" class="c-mask" pointer-events="none"/>
-        <text data-detail="context" x="319.25" y="614" class="t-muted" font-size="7">estado COMPENSATED</text>
+        <rect data-detail="context" data-graph-role="message-note-background" x="317.25" y="601.8" width="95.8" height="18.200000000000045" rx="2" class="c-mask" pointer-events="none"/>
+        <text data-detail="context" x="319.25" y="614" class="t-muted" font-size="8.5">estado COMPENSATED</text>
+        </g>
+
+        <g data-edge-from="cliente" data-edge-to="transf" data-edge-label="12 · POST /transfers sin saldo" data-edge-key="11" data-edge-id="m12">
+          <path data-composition-edge-from="cliente" data-composition-edge-to="transf" data-composition-edge-id="m12" data-composition-points="136.5,660;293.25,660" d="M 136.5 660 L 293.25 660" class="a-emphasis" data-animate="edge" style="--step:11" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+        <g data-detail="context">
+          <rect x="109.875" y="640" width="210" height="18" rx="3" class="c-mask"/>
+          <text x="214.875" y="650" class="t-edge-emphasis" font-size="11" text-anchor="middle">12 · POST /transfers sin saldo</text>
+        </g>
+        </g>
+
+        <g data-edge-from="transf" data-edge-to="kafka" data-edge-label="13 · TransferRequested" data-edge-key="12" data-edge-id="m13">
+          <path data-composition-edge-from="transf" data-composition-edge-to="kafka" data-composition-edge-id="m13" data-composition-points="307.25,704;464,704" d="M 307.25 704 L 464 704" class="a-dashed" data-animate="edge" style="--step:12" stroke-width="1.4" marker-end="url(#arrowhead-dashed)"/>
+        <g data-detail="context">
+          <rect x="307.025" y="684" width="157.2" height="18" rx="3" class="c-mask"/>
+          <text x="385.625" y="694" class="t-edge-dashed" font-size="11" text-anchor="middle">13 · TransferRequested</text>
+        </g>
+        </g>
+
+        <g data-edge-from="kafka" data-edge-to="cuentas" data-edge-label="14 · TransferRequested" data-edge-key="13" data-edge-id="m14">
+          <path data-composition-edge-from="kafka" data-composition-edge-to="cuentas" data-composition-edge-id="m14" data-composition-points="478,750;634.75,750" d="M 478 750 L 634.75 750" class="a-dashed" data-animate="edge" style="--step:12" stroke-width="1.4" marker-end="url(#arrowhead-dashed)"/>
+        <g data-detail="context">
+          <rect x="477.775" y="730" width="157.2" height="18" rx="3" class="c-mask"/>
+          <text x="556.375" y="740" class="t-edge-dashed" font-size="11" text-anchor="middle">14 · TransferRequested</text>
+        </g>
+        <text data-detail="context" x="490" y="768" class="t-muted" font-size="8.5">no alcanza: no reserva</text>
+        </g>
+
+        <g data-edge-from="cuentas" data-edge-to="kafka" data-edge-label="15 · FundsRejected" data-edge-key="14" data-edge-id="m15">
+          <path data-composition-edge-from="cuentas" data-composition-edge-to="kafka" data-composition-edge-id="m15" data-composition-points="634.75,795;478,795" d="M 634.75 795 L 478 795" class="a-security" data-animate="edge" style="--step:12" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
+        <g data-detail="context">
+          <rect x="490.975" y="775" width="130.8" height="18" rx="3" class="c-mask"/>
+          <text x="556.375" y="785" class="t-edge-security" font-size="11" text-anchor="middle">15 · FundsRejected</text>
+        </g>
+        </g>
+
+        <g data-edge-from="kafka" data-edge-to="transf" data-edge-label="16 · FundsRejected" data-edge-key="15" data-edge-id="m16">
+          <path data-composition-edge-from="kafka" data-composition-edge-to="transf" data-composition-edge-id="m16" data-composition-points="464,840;307.25,840" d="M 464 840 L 307.25 840" class="a-security" data-animate="edge" style="--step:12" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
+        <g data-detail="context">
+          <rect x="320.225" y="820" width="130.8" height="18" rx="3" class="c-mask"/>
+          <text x="385.625" y="830" class="t-edge-security" font-size="11" text-anchor="middle">16 · FundsRejected</text>
+        </g>
+        <rect data-detail="context" data-graph-role="message-note-background" x="317.25" y="845.8" width="70.3" height="18.200000000000045" rx="2" class="c-mask" pointer-events="none"/>
+        <text data-detail="context" x="319.25" y="858" class="t-muted" font-size="8.5">estado FAILED</text>
         </g>
 
         <!-- Segment Labels -->
         <g data-graph-role="segment-label" data-segment-id="0">
-          <rect x="285.575" y="134" width="118" height="18" rx="3" class="c-mask"/>
-          <text x="291.575" y="147" class="t-muted" font-size="9" font-weight="600">Bloque A · PASOS 1-2</text>
+          <rect x="56" y="428" width="118" height="18" rx="3" class="c-mask"/>
+          <text x="62" y="441" class="t-muted" font-size="9" font-weight="600">Bloque A · PASOS 1-2</text>
         </g>
         <g data-graph-role="segment-label" data-segment-id="1">
-          <rect x="56" y="428" width="118" height="18" rx="3" class="c-mask"/>
-          <text x="62" y="441" class="t-muted" font-size="9" font-weight="600">Bloque B · PASOS 3-4</text>
+          <rect x="56" y="474" width="118" height="18" rx="3" class="c-mask"/>
+          <text x="62" y="487" class="t-muted" font-size="9" font-weight="600">Bloque B · PASOS 3-7</text>
         </g>
         <g data-graph-role="segment-label" data-segment-id="2">
-          <rect x="56" y="474" width="118" height="18" rx="3" class="c-mask"/>
-          <text x="62" y="487" class="t-muted" font-size="9" font-weight="600">Bloque C · PASOS 5-9</text>
+          <rect x="56" y="564" width="123.2" height="18" rx="3" class="c-mask"/>
+          <text x="62" y="577" class="t-muted" font-size="9" font-weight="600">Bloque C · PASOS 8-11</text>
         </g>
         <g data-graph-role="segment-label" data-segment-id="3">
-          <rect x="56" y="564" width="128.4" height="18" rx="3" class="c-mask"/>
-          <text x="62" y="577" class="t-muted" font-size="9" font-weight="600">Bloque D · PASOS 10-13</text>
+          <rect x="56" y="763" width="128.4" height="18" rx="3" class="c-mask"/>
+          <text x="62" y="776" class="t-muted" font-size="9" font-weight="600">Bloque D · PASOS 12-13</text>
+        </g>
+        <g data-graph-role="segment-label" data-segment-id="4">
+          <rect x="56" y="808" width="128.4" height="18" rx="3" class="c-mask"/>
+          <text x="62" y="821" class="t-muted" font-size="9" font-weight="600">Bloque E · PASOS 14-17</text>
         </g>
 
         <!-- Participants -->
@@ -6442,18 +6491,18 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
         <!-- Legend -->
         <g data-legend="">
-          <text x="40" y="642" class="t-primary" font-size="12" font-weight="650">Leyenda</text>
-          <g data-legend-semantic-kind="emphasis" data-legend-x="40" data-legend-baseline="662" data-legend-width="161">
-            <path d="M 40 659 L 74 659" class="a-emphasis" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
-            <text x="83" y="662" class="t-muted" font-size="10" font-weight="500">solicitud principal</text>
+          <text x="40" y="886" class="t-primary" font-size="12" font-weight="650">Leyenda</text>
+          <g data-legend-semantic-kind="emphasis" data-legend-x="40" data-legend-baseline="906" data-legend-width="161">
+            <path d="M 40 903 L 74 903" class="a-emphasis" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+            <text x="83" y="906" class="t-muted" font-size="10" font-weight="500">solicitud principal</text>
           </g>
-          <g data-legend-semantic-kind="security" data-legend-x="223" data-legend-baseline="662" data-legend-width="180">
-            <path d="M 223 659 L 257 659" class="a-security" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
-            <text x="266" y="662" class="t-muted" font-size="10" font-weight="500">rechazo / compensación</text>
+          <g data-legend-semantic-kind="security" data-legend-x="223" data-legend-baseline="906" data-legend-width="180">
+            <path d="M 223 903 L 257 903" class="a-security" stroke-width="1.4" marker-end="url(#arrowhead-security)"/>
+            <text x="266" y="906" class="t-muted" font-size="10" font-weight="500">rechazo / compensación</text>
           </g>
-          <g data-legend-semantic-kind="dashed" data-legend-x="425" data-legend-baseline="662" data-legend-width="118">
-            <path d="M 425 659 L 459 659" class="a-dashed" stroke-width="1.4" marker-end="url(#arrowhead-dashed)"/>
-            <text x="468" y="662" class="t-muted" font-size="10" font-weight="500">evento Kafka</text>
+          <g data-legend-semantic-kind="dashed" data-legend-x="425" data-legend-baseline="906" data-legend-width="118">
+            <path d="M 425 903 L 459 903" class="a-dashed" stroke-width="1.4" marker-end="url(#arrowhead-dashed)"/>
+            <text x="468" y="906" class="t-muted" font-size="10" font-weight="500">evento Kafka</text>
           </g>
         </g>
       </svg>
@@ -6658,20 +6707,30 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       <div class="card">
         <div class="card-header">
           <div class="card-dot cyan"></div>
-          <h3>Bloque E · PASOS 14-16</h3>
+          <h3>Bloque F · PASOS 18-20</h3>
         </div>
         <ul>
-          <li>accounts descarta mensajes repetidos (flecha 3)</li>
+          <li>accounts descarta mensajes repetidos (flechas 3 y 14)</li>
         </ul>
       </div>
 
       <div class="card">
         <div class="card-header">
           <div class="card-dot rose"></div>
-          <h3>Bloque F · PASOS 17-20</h3>
+          <h3>Bloque G · PASOS 21-24</h3>
         </div>
         <ul>
           <li>Cada consumidor reintenta y aparta en su DLQ lo que no puede procesar</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-dot amber"></div>
+          <h3>Bloque H · PASOS 25-27</h3>
+        </div>
+        <ul>
+          <li>transfers (flechas 2, 8 y 13) y accounts (flechas 4, 10 y 15) publican desde el outbox</li>
         </ul>
       </div>
     </div>
