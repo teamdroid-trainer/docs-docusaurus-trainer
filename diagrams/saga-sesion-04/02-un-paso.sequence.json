@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Un paso de la saga: guardar el estado y después mandar el comando",
+    "output": "static/diagrams/saga-sesion-04/02-un-paso.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "dashed": {
+          "label": "comando o respuesta por Kafka"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "cons",
+      "type": "backend",
+      "label": "Consumidor",
+      "sublabel": "saga.replies"
+    },
+    {
+      "id": "orq",
+      "type": "backend",
+      "label": "Orquestador",
+      "sublabel": "caso de uso"
+    },
+    {
+      "id": "db",
+      "type": "database",
+      "label": "PostgreSQL",
+      "sublabel": "transfer_saga"
+    },
+    {
+      "id": "kafka",
+      "type": "messagebus",
+      "label": "Kafka",
+      "sublabel": "accounts.commands"
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "accounts",
+      "sublabel": "perfil orchestration"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "cons",
+      "to": "orq",
+      "y": 170,
+      "label": "1 · TransferInitiated",
+      "variant": "emphasis",
+      "note": "paso INITIATING_TRANSFER terminado"
+    },
+    {
+      "id": "m2",
+      "from": "orq",
+      "to": "db",
+      "y": 226,
+      "label": "2 · busca la saga",
+      "note": "¿espera este paso?"
+    },
+    {
+      "id": "m3",
+      "from": "orq",
+      "to": "db",
+      "y": 282,
+      "label": "3 · guarda RESERVING_FUNDS",
+      "note": "commit"
+    },
+    {
+      "id": "m4",
+      "from": "orq",
+      "to": "kafka",
+      "y": 338,
+      "label": "4 · ReserveFunds",
+      "variant": "dashed",
+      "note": "clave = transferId"
+    },
+    {
+      "id": "m5",
+      "from": "kafka",
+      "to": "cuentas",
+      "y": 394,
+      "label": "5 · ReserveFunds",
+      "variant": "dashed",
+      "note": "reserva el monto"
+    },
+    {
+      "id": "m6",
+      "from": "cuentas",
+      "to": "kafka",
+      "y": 450,
+      "label": "6 · FundsReserved",
+      "variant": "dashed",
+      "note": "a saga.replies"
+    },
+    {
+      "id": "m7",
+      "from": "kafka",
+      "to": "cons",
+      "y": 506,
+      "label": "7 · FundsReserved",
+      "variant": "dashed",
+      "note": "encuentra RESERVING_FUNDS"
+    }
+  ]
+}

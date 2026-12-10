@@ -1,6 +1,6 @@
 """Replays a live-coding guide on the `sessionN-live` branches, as the trainer would.
 
-    python replay.py <guide.mdx> <backend-root> <N> [--services red-pagos,...] [--keep]
+    python replay.py <guide.mdx> <backend-root> <N> [--services red-pagos,...] [--profile orchestration] [--keep]
 
 What it proves, in this order (exit code 0 only if all of it holds):
 1. The untouched `sessionN-live` of every service builds and starts.
@@ -48,6 +48,8 @@ sys.path.insert(0, str(HERE))
 import livecode as L  # noqa: E402
 
 COMPOSE = HERE / 'verify-infra.compose.yml'
+# Quarkus profile every service starts with (--profile), e.g. orchestration from session 4
+PROFILE = None
 PORTS = {'accounts': 18081, 'transfers': 18082, 'orchestrator': 18083, 'red-pagos': 18090}
 DATABASES = {'accounts': 'db_cr_accounts', 'transfers': 'db_cr_transfers', 'orchestrator': 'db_cr_orchestrator'}
 WIN = os.name == 'nt'
@@ -189,6 +191,8 @@ def env_for(alias):
     })
     if alias in DATABASES:
         env['DB_URL'] = f'postgresql://localhost:5441/{DATABASES[alias]}'
+    if PROFILE:
+        env['QUARKUS_PROFILE'] = PROFILE
     return env
 
 
@@ -270,9 +274,12 @@ def main():
     ap.add_argument('backend')
     ap.add_argument('session', type=int)
     ap.add_argument('--services', default='', help='extra aliases to run in the e2e (e.g. red-pagos)')
+    ap.add_argument('--profile', default=None, help='Quarkus profile for every service (e.g. orchestration)')
     ap.add_argument('--keep', action='store_true', help='keep the worktrees and logs')
     ap.add_argument('--quick', action='store_true', help='apply and check the guide only: no Docker, builds or tests')
     a = ap.parse_args()
+    global PROFILE
+    PROFILE = a.profile
 
     live, full = f'session{a.session}-live', f'session{a.session}'
     plan = parse(a.guide)

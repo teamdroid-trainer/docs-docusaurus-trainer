@@ -20,6 +20,7 @@ export const topics = {
   tema09: { hiddenInProduction: false, docsDirs: ['backend-java-quarkus/09-patron-saga'] },
   tema10: { hiddenInProduction: false, docsDirs: ['backend-java-quarkus/10-saga-sesion-02'] },
   tema11: { hiddenInProduction: false, docsDirs: ['backend-java-quarkus/11-saga-sesion-03'] },
+  tema12: { hiddenInProduction: false, docsDirs: ['backend-java-quarkus/12-saga-sesion-04'] },
 } satisfies Record<string, { hiddenInProduction: boolean; docsDirs: string[] }>;
 
 export type TopicKey = keyof typeof topics;

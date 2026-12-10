@@ -1,0 +1,206 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Saga orquestada, camino feliz: qué bloque de pasos programa cada flecha",
+    "output": "static/diagrams/saga-sesion-04/03-orquestacion-pasos.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "dashed": {
+          "label": "comando o respuesta por Kafka"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Cliente",
+      "sublabel": "http"
+    },
+    {
+      "id": "orq",
+      "type": "backend",
+      "label": "orchestrator",
+      "sublabel": ":8083"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "transfers",
+      "sublabel": ":8082"
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "accounts",
+      "sublabel": ":8081"
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": ":8090"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "cliente",
+      "to": "orq",
+      "y": 160,
+      "label": "1 · POST /transfers",
+      "variant": "emphasis",
+      "note": "estado INITIATING_TRANSFER"
+    },
+    {
+      "id": "m2",
+      "from": "orq",
+      "to": "transf",
+      "y": 206,
+      "label": "2 · InitiateTransfer",
+      "variant": "dashed",
+      "note": "transfers.commands"
+    },
+    {
+      "id": "m3",
+      "from": "transf",
+      "to": "orq",
+      "y": 252,
+      "label": "3 · TransferInitiated",
+      "variant": "dashed",
+      "note": "saga.replies"
+    },
+    {
+      "id": "m4",
+      "from": "orq",
+      "to": "cuentas",
+      "y": 298,
+      "label": "4 · ReserveFunds",
+      "variant": "dashed",
+      "note": "estado RESERVING_FUNDS"
+    },
+    {
+      "id": "m5",
+      "from": "cuentas",
+      "to": "orq",
+      "y": 344,
+      "label": "5 · FundsReserved",
+      "variant": "dashed",
+      "note": "monto reservado"
+    },
+    {
+      "id": "m6",
+      "from": "orq",
+      "to": "transf",
+      "y": 390,
+      "label": "6 · CreditTransfer",
+      "variant": "dashed",
+      "note": "estado CREDITING"
+    },
+    {
+      "id": "m7",
+      "from": "transf",
+      "to": "red",
+      "y": 436,
+      "label": "7 · POST /credits"
+    },
+    {
+      "id": "m8",
+      "from": "red",
+      "to": "transf",
+      "y": 482,
+      "label": "8 · 201 Created",
+      "variant": "return"
+    },
+    {
+      "id": "m9",
+      "from": "transf",
+      "to": "orq",
+      "y": 528,
+      "label": "9 · TransferCredited",
+      "variant": "dashed",
+      "note": "destino acreditado"
+    },
+    {
+      "id": "m10",
+      "from": "orq",
+      "to": "cuentas",
+      "y": 574,
+      "label": "10 · ConfirmDebit",
+      "variant": "dashed",
+      "note": "estado CONFIRMING_DEBIT"
+    },
+    {
+      "id": "m11",
+      "from": "cuentas",
+      "to": "orq",
+      "y": 620,
+      "label": "11 · DebitConfirmed",
+      "variant": "dashed",
+      "note": "débito definitivo"
+    },
+    {
+      "id": "m12",
+      "from": "orq",
+      "to": "transf",
+      "y": 666,
+      "label": "12 · CompleteTransfer",
+      "variant": "dashed",
+      "note": "estado COMPLETING"
+    },
+    {
+      "id": "m13",
+      "from": "transf",
+      "to": "orq",
+      "y": 712,
+      "label": "13 · TransferCompleted",
+      "variant": "dashed",
+      "note": "transferencia COMPLETED"
+    },
+    {
+      "id": "m14",
+      "from": "orq",
+      "to": "cliente",
+      "y": 758,
+      "label": "14 · 200 COMPLETED",
+      "variant": "return",
+      "note": "estado COMPLETED"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 212,
+      "label": "Bloque A · PASOS 1-8"
+    },
+    {
+      "from": 242,
+      "to": 258,
+      "label": "Bloque B · PASOS 9-10"
+    },
+    {
+      "from": 288,
+      "to": 304,
+      "label": "Bloque C · PASOS 11-12"
+    },
+    {
+      "from": 334,
+      "to": 350,
+      "label": "Bloque D · PASOS 13-14"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Desde la flecha 6",
+      "items": [
+        "Se repite el ciclo: respuesta, estado nuevo, comando siguiente",
+        "Todo el código ya está escrito: el bloque D cierra el camino"
+      ]
+    }
+  ]
+}
