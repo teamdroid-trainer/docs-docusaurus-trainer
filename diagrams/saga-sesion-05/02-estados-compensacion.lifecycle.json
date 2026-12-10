@@ -1,0 +1,172 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "La máquina de estados con rechazos: cada fallo tiene su camino de vuelta",
+    "output": "static/diagrams/saga-sesion-05/02-estados-compensacion.lifecycle.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "failure": {
+          "label": "final con fallo"
+        },
+        "waiting": {
+          "label": "deshaciendo"
+        }
+      }
+    }
+  },
+  "mainPath": [
+    "initiating",
+    "reserving",
+    "crediting",
+    "confirming",
+    "completing",
+    "completed"
+  ],
+  "states": [
+    {
+      "id": "initiating",
+      "type": "start",
+      "label": "INITIATING_TRANSFER",
+      "sublabel": "TransferInitiated"
+    },
+    {
+      "id": "reserving",
+      "type": "active",
+      "label": "RESERVING_FUNDS",
+      "sublabel": "FundsReserved"
+    },
+    {
+      "id": "crediting",
+      "type": "active",
+      "label": "CREDITING",
+      "sublabel": "TransferCredited"
+    },
+    {
+      "id": "confirming",
+      "type": "active",
+      "label": "CONFIRMING_DEBIT",
+      "sublabel": "DebitConfirmed"
+    },
+    {
+      "id": "completing",
+      "type": "active",
+      "label": "COMPLETING",
+      "sublabel": "TransferCompleted"
+    },
+    {
+      "id": "completed",
+      "type": "success",
+      "label": "COMPLETED",
+      "sublabel": "fin de la saga",
+      "tag": "final"
+    },
+    {
+      "id": "failing",
+      "type": "waiting",
+      "label": "FAILING_TRANSFER",
+      "sublabel": "TransferFailed"
+    },
+    {
+      "id": "failed",
+      "type": "failure",
+      "label": "FAILED",
+      "sublabel": "nada que deshacer",
+      "tag": "final"
+    },
+    {
+      "id": "releasing",
+      "type": "waiting",
+      "label": "RELEASING_FUNDS",
+      "sublabel": "FundsReleased"
+    },
+    {
+      "id": "compensating",
+      "type": "waiting",
+      "label": "COMPENSATING_TRANSFER",
+      "sublabel": "TransferCompensated"
+    },
+    {
+      "id": "compensated",
+      "type": "success",
+      "label": "COMPENSATED",
+      "sublabel": "reserva liberada",
+      "tag": "final"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "t1",
+      "from": "initiating",
+      "to": "reserving"
+    },
+    {
+      "id": "t2",
+      "from": "reserving",
+      "to": "crediting"
+    },
+    {
+      "id": "t3",
+      "from": "crediting",
+      "to": "confirming"
+    },
+    {
+      "id": "t4",
+      "from": "confirming",
+      "to": "completing"
+    },
+    {
+      "id": "t5",
+      "from": "completing",
+      "to": "completed"
+    },
+    {
+      "id": "f1",
+      "from": "reserving",
+      "to": "failing",
+      "label": "FundsRejected",
+      "variant": "security"
+    },
+    {
+      "id": "f2",
+      "from": "failing",
+      "to": "failed"
+    },
+    {
+      "id": "c1",
+      "from": "crediting",
+      "to": "releasing",
+      "label": "CreditRejected",
+      "variant": "security"
+    },
+    {
+      "id": "c2",
+      "from": "releasing",
+      "to": "compensating"
+    },
+    {
+      "id": "c3",
+      "from": "compensating",
+      "to": "compensated"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "onFailure()",
+      "items": [
+        "RESERVING_FUNDS: no se reservó nada, solo se cierra la transferencia",
+        "CREDITING: hay una reserva, se libera y luego se compensa"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "next()",
+      "items": [
+        "El mismo método recorre el camino feliz y el de vuelta"
+      ]
+    }
+  ]
+}

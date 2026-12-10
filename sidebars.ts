@@ -200,6 +200,16 @@ const sidebars: SidebarsConfig = {
         'backend-java-quarkus/saga-sesion-04/s04-live-coding-orquestador',
       ],
     }),
+    ...topic('tema13', {
+      type: 'category',
+      label: 'Tema 13 - SAGA: Compensación orquestada y auditoría',
+      collapsed: true,
+      items: [
+        'backend-java-quarkus/saga-sesion-05/s05-punto-de-partida',
+        'backend-java-quarkus/saga-sesion-05/s05-compensacion-robustez-auditoria',
+        'backend-java-quarkus/saga-sesion-05/s05-live-coding-compensacion-auditoria',
+      ],
+    }),
 
   ],
 };

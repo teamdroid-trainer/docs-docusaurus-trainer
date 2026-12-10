@@ -1,0 +1,180 @@
+---
+id: s05-compensacion-robustez-auditoria
+title: "2. Compensación orquestada, robustez y auditoría"
+sidebar_label: "2. Conceptos"
+description: "Los conceptos que usa el live coding de la sesión 5: compensación en orden inverso con la máquina de estados, rechazos como respuestas, idempotencia y DLQ en los comandos de accounts, y la tabla saga_step como registro de auditoría."
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Compensación orquestada, robustez y auditoría
+
+La teoría de la compensación está en [Coreografía y orquestación](../patron-saga/saga-coreografia-orquestacion),
+y la de idempotencia y DLQ en la [sesión 3](../saga-sesion-03/s03-compensacion-robustez).
+Esta página las aplica al orquestador: cómo decide qué deshacer, qué cambia en
+`accounts` para los comandos y qué guarda la auditoría.
+
+## Compensación en orden inverso
+
+<ArchifyDiagram id="saga-sesion-05/02-estados-compensacion.lifecycle" minHeight={420} />
+
+Un paso que se rechaza no se deshace a sí mismo: no hizo nada. Lo que se
+deshace son los pasos **anteriores** que sí terminaron, del último al primero.
+
+| Paso rechazado | Respuesta | Qué ya se hizo | Camino de vuelta | Final |
+|---|---|---|---|---|
+| Reservar fondos | `FundsRejected` | Solo registrar la transferencia | `FAILING_TRANSFER` (`FailTransfer`) | `FAILED` |
+| Acreditar | `CreditRejected` | La reserva y el registro | `RELEASING_FUNDS` (`ReleaseFunds`), luego `COMPENSATING_TRANSFER` (`CompensateTransfer`) | `COMPENSATED` |
+
+Los estados que deshacen funcionan como los demás: al entrar mandan su comando
+y esperan su respuesta.
+
+| Comando | Tópico | Lo hace | Respuesta |
+|---|---|---|---|
+| `FailTransfer` | `transfers.commands` | Marca la transferencia `FAILED` con el motivo | `TransferFailed` |
+| `ReleaseFunds` | `accounts.commands` | C1: devuelve la reserva al saldo disponible | `FundsReleased` |
+| `CompensateTransfer` | `transfers.commands` | Cierra la transferencia en `COMPENSATED` | `TransferCompensated` |
+
+<Tabs>
+<TabItem value="concepto" label="Concepto">
+
+Dos métodos describen toda la saga:
+
+- `next()`: terminado un paso, cuál sigue. Recorre el camino feliz y también
+  los caminos de vuelta.
+- `onFailure()`: rechazado un paso, por dónde se empieza a deshacer. Solo
+  `RESERVING_FUNDS` y `CREDITING` pueden recibir un rechazo; para los demás
+  estados no cambia nada.
+
+El consumidor de respuestas decide cuál de los dos usar: un rechazo llama a
+`fail`, cualquier otra respuesta a `advance`.
+
+</TabItem>
+<TabItem value="codigo" label="Código">
+
+```java title="SagaStatus: el camino de vuelta"
+public SagaStatus next() {
+    return switch (this) {
+        case INITIATING_TRANSFER -> RESERVING_FUNDS;
+        // ... camino feliz de la sesión 4
+        case RELEASING_FUNDS -> COMPENSATING_TRANSFER;
+        case COMPENSATING_TRANSFER, COMPENSATED -> COMPENSATED;
+        case FAILING_TRANSFER, FAILED -> FAILED;
+    };
+}
+
+public SagaStatus onFailure() {
+    return switch (this) {
+        case RESERVING_FUNDS -> FAILING_TRANSFER;
+        case CREDITING -> RELEASING_FUNDS;
+        // los demás estados no reciben rechazos: no cambia nada
+        default -> this;
+    };
+}
+```
+
+```java title="SagaRepliesConsumer: un rechazo empieza a deshacer"
+boolean rejected = reply instanceof SagaReply.FundsRejected || reply instanceof SagaReply.CreditRejected;
+if (rejected) {
+    processing = orchestrate.fail(new OrchestrateTransferUseCase.StepFailed(reply.transferId(), step));
+}
+```
+
+</TabItem>
+</Tabs>
+
+:::tip Rechazar no es fallar
+`FundsRejected` y `CreditRejected` son pasos que **terminaron bien** con una
+respuesta negativa: el servicio funcionó y dijo que no. Por eso no se
+reintentan ni van a la DLQ; se compensan.
+:::
+
+### El rechazo como respuesta
+
+En la sesión 4, si no había saldo o la red rechazaba, el caso de uso terminaba
+con `null` y el consumidor no respondía. Ahora ese `null` se convierte en la
+respuesta de rechazo:
+
+```java title="SagaCommandsConsumer de accounts"
+case SagaCommand.ReserveFunds c -> reserveFunds.reserve(new ReserveFundsUseCase.Command(...))
+        .map(reservation -> reply(new SagaReply.FundsReserved(messageId(), c.transferId())))
+        .onItem().ifNull().continueWith(() -> reply(new SagaReply.FundsRejected(messageId(), c.transferId())));
+```
+
+## Robustez en `accounts`
+
+<ArchifyDiagram id="saga-sesion-05/02-consumidor-comandos.sequence" minHeight={680} />
+
+### Idempotencia: un comando, un efecto
+
+La máquina de estados ya ignora las **respuestas** repetidas. Pero Kafka
+entrega cada mensaje *al menos una vez*: si `accounts` reserva y se cae antes
+de confirmar el offset, al arrancar vuelve a leer el mismo `ReserveFunds`. Sin
+protección, la cuenta quedaría con el doble reservado.
+
+| Pieza | Valor |
+|---|---|
+| Identidad del mensaje | `messageId` del comando, distinto en cada comando que manda el orquestador |
+| Registro | Redis, clave `accounts:processed:<messageId>`, el mismo `IdempotencyStore` de la sesión 3 |
+| Cuándo se marca | Después de procesar: un intento que falla no queda marcado |
+| Un repetido | Se confirma sin hacer nada y sin responder (`[IDEMPOTENCY] Duplicate ... skipped`) |
+
+### Reintentos y DLQ
+
+| Situación | Ejemplo | Qué pasa |
+|---|---|---|
+| Fallo pasajero | La base no responde un momento | Se reintenta con 1, 2 y 4 segundos de espera |
+| Fallo que no se arregla solo | `ConfirmDebit` de una transferencia sin reserva | Tras 4 intentos, el comando se copia a `accounts.commands.dlq` y el consumidor sigue |
+| Rechazo de negocio | Sin saldo | No es un fallo: se responde `FundsRejected` |
+
+```properties title="La DLQ es configuración del canal"
+mp.messaging.incoming.accounts-commands.failure-strategy=dead-letter-queue
+mp.messaging.incoming.accounts-commands.dead-letter-queue.topic=accounts.commands.dlq
+```
+
+:::warning Sin DLQ el consumidor se detiene
+La estrategia por defecto, `fail`, apaga el canal con el primer mensaje que
+falla después de los reintentos: `accounts` dejaría de atender todos los
+comandos, de todas las sagas.
+:::
+
+## La auditoría: un registro por paso
+
+<ArchifyDiagram id="saga-sesion-05/02-auditoria-paso.sequence" minHeight={560} />
+
+`transfer_saga` guarda dónde está la saga **ahora**. `saga_step` guarda cómo
+llegó ahí: una fila por cada comando que mandó el orquestador, cerrada con su
+respuesta.
+
+| Columna | Contenido | Ejemplo |
+|---|---|---|
+| `transfer_id` | La saga (id de correlación) | `8d53...` |
+| `step` | El estado que mandó el comando | `CREDITING` |
+| `command` | El comando | `CreditTransfer` |
+| `destination` | El tópico, es decir, el servicio que lo procesó | `transfers.commands` |
+| `command_payload` | El JSON exacto que salió | `{"type":"CreditTransfer",...}` |
+| `status` | Cómo terminó el paso | `PENDING`, `SUCCEEDED` o `FAILED` |
+| `reply` | La respuesta | `CreditRejected` |
+| `reply_payload` | El JSON exacto que llegó | `{"type":"CreditRejected",...}` |
+| `sent_at`, `replied_at` | Cuándo salió y cuándo llegó la respuesta | `durationMs` en la API |
+
+| Decisión | Por qué |
+|---|---|
+| Se escribe en los bordes de Kafka: el publicador y el consumidor de respuestas | Ahí están el JSON real y el destino; el caso de uso no cambia |
+| La fila se crea `PENDING` **antes** de mandar el comando | La respuesta siempre encuentra su registro, por rápida que llegue |
+| La respuesta cierra solo la fila `PENDING` de su `(transferId, step)` | Una respuesta repetida o de una saga desconocida no cambia nada |
+| Un paso `PENDING` que no se cierra | Es la señal de una saga esperando: el punto de partida de un timeout |
+
+```http title="La historia de una saga"
+GET http://localhost:8083/sagas/{transferId}/steps
+```
+
+## Comprueba lo aprendido
+
+1. Si se rechaza el crédito, ¿por qué se libera la reserva **antes** de cerrar
+   la transferencia en `COMPENSATED`?
+2. Llega dos veces el mismo `ReleaseFunds`. ¿Qué evita que el saldo disponible
+   suba dos veces?
+3. Un registro de `saga_step` lleva diez minutos en `PENDING`. ¿Qué te dice y
+   dónde buscarías la causa?

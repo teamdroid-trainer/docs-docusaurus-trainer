@@ -1,0 +1,185 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Compensación orquestada (FAIL-): qué bloque de pasos programa cada flecha",
+    "output": "static/diagrams/saga-sesion-05/03-compensacion-pasos.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "dashed": {
+          "label": "comando o respuesta por Kafka"
+        },
+        "security": {
+          "label": "rechazo / deshacer"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Cliente",
+      "sublabel": "http"
+    },
+    {
+      "id": "orq",
+      "type": "backend",
+      "label": "orchestrator",
+      "sublabel": ":8083"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "transfers",
+      "sublabel": ":8082"
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "accounts",
+      "sublabel": ":8081"
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": ":8090"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "cliente",
+      "to": "orq",
+      "y": 160,
+      "label": "1 · POST /transfers",
+      "variant": "emphasis",
+      "note": "FAIL-002-1234567890"
+    },
+    {
+      "id": "m2",
+      "from": "orq",
+      "to": "cuentas",
+      "y": 206,
+      "label": "2 · ReserveFunds",
+      "variant": "dashed",
+      "note": "tras InitiateTransfer"
+    },
+    {
+      "id": "m3",
+      "from": "cuentas",
+      "to": "orq",
+      "y": 252,
+      "label": "3 · FundsReserved",
+      "variant": "dashed"
+    },
+    {
+      "id": "m4",
+      "from": "orq",
+      "to": "transf",
+      "y": 298,
+      "label": "4 · CreditTransfer",
+      "variant": "dashed",
+      "note": "estado CREDITING"
+    },
+    {
+      "id": "m5",
+      "from": "transf",
+      "to": "red",
+      "y": 344,
+      "label": "5 · POST /credits"
+    },
+    {
+      "id": "m6",
+      "from": "red",
+      "to": "transf",
+      "y": 390,
+      "label": "6 · 422 ACCOUNT_NOT_FOUND",
+      "variant": "security"
+    },
+    {
+      "id": "m7",
+      "from": "transf",
+      "to": "orq",
+      "y": 436,
+      "label": "7 · CreditRejected",
+      "variant": "security",
+      "note": "saga.replies"
+    },
+    {
+      "id": "m8",
+      "from": "orq",
+      "to": "cuentas",
+      "y": 482,
+      "label": "8 · ReleaseFunds",
+      "variant": "security",
+      "note": "estado RELEASING_FUNDS"
+    },
+    {
+      "id": "m9",
+      "from": "cuentas",
+      "to": "orq",
+      "y": 528,
+      "label": "9 · FundsReleased",
+      "variant": "dashed",
+      "note": "reserva a disponible"
+    },
+    {
+      "id": "m10",
+      "from": "orq",
+      "to": "transf",
+      "y": 574,
+      "label": "10 · CompensateTransfer",
+      "variant": "security",
+      "note": "estado COMPENSATING_TRANSFER"
+    },
+    {
+      "id": "m11",
+      "from": "transf",
+      "to": "orq",
+      "y": 620,
+      "label": "11 · TransferCompensated",
+      "variant": "dashed"
+    },
+    {
+      "id": "m12",
+      "from": "orq",
+      "to": "cliente",
+      "y": 666,
+      "label": "12 · 200 COMPENSATED",
+      "variant": "return"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 400,
+      "label": "Camino de la sesión 4"
+    },
+    {
+      "from": 426,
+      "to": 676,
+      "label": "Bloques A y B · PASOS 1-6"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "amber",
+      "title": "Bloque C · PASOS 7-9",
+      "items": [
+        "accounts no aplica dos veces el mismo comando",
+        "Lo que falla siempre se aparta en accounts.commands.dlq"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Bloque D · PASOS 10-11",
+      "items": [
+        "Cada comando y su respuesta quedan en saga_step"
+      ]
+    }
+  ]
+}
