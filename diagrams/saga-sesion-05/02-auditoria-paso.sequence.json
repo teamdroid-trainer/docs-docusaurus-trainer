@@ -1,0 +1,118 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Auditoría de un paso: se anota antes de mandar y se cierra con la respuesta",
+    "output": "static/diagrams/saga-sesion-05/02-auditoria-paso.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "dashed": {
+          "label": "mensaje Kafka"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "svc",
+      "type": "backend",
+      "label": "Orquestador",
+      "sublabel": "caso de uso"
+    },
+    {
+      "id": "pub",
+      "type": "backend",
+      "label": "Publicador",
+      "sublabel": "KafkaSagaCommand..."
+    },
+    {
+      "id": "db",
+      "type": "database",
+      "label": "saga_step",
+      "sublabel": "db_cr_orchestrator"
+    },
+    {
+      "id": "cons",
+      "type": "backend",
+      "label": "Consumidor",
+      "sublabel": "SagaRepliesConsumer"
+    },
+    {
+      "id": "part",
+      "type": "backend",
+      "label": "accounts",
+      "sublabel": "o transfers"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "svc",
+      "to": "pub",
+      "y": 160,
+      "label": "1 · reserveFunds(saga)",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m2",
+      "from": "pub",
+      "to": "db",
+      "y": 206,
+      "label": "2 · INSERT PENDING",
+      "note": "comando, destino y JSON"
+    },
+    {
+      "id": "m3",
+      "from": "pub",
+      "to": "part",
+      "y": 252,
+      "label": "3 · ReserveFunds",
+      "variant": "dashed",
+      "note": "accounts.commands"
+    },
+    {
+      "id": "m4",
+      "from": "part",
+      "to": "cons",
+      "y": 298,
+      "label": "4 · FundsReserved",
+      "variant": "dashed",
+      "note": "saga.replies"
+    },
+    {
+      "id": "m5",
+      "from": "cons",
+      "to": "db",
+      "y": 344,
+      "label": "5 · UPDATE SUCCEEDED",
+      "note": "respuesta, JSON y hora"
+    },
+    {
+      "id": "m6",
+      "from": "cons",
+      "to": "svc",
+      "y": 390,
+      "label": "6 · advance o fail",
+      "variant": "emphasis",
+      "note": "manda el paso siguiente"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Por qué antes de mandar",
+      "items": [
+        "La respuesta siempre encuentra su registro PENDING"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Respuesta repetida",
+      "items": [
+        "Ya no hay registro PENDING para ese paso: no cambia nada"
+      ]
+    }
+  ]
+}

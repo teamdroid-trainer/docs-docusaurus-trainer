@@ -1,0 +1,154 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "El laboratorio de la sesión 5: el orquestador deshace y deja registro de cada paso",
+    "output": "static/diagrams/saga-sesion-05/01-laboratorio.architecture.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "messagebus": {
+          "label": "Kafka (tópicos)"
+        },
+        "database": {
+          "label": "PostgreSQL / Redis"
+        }
+      }
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Cliente",
+      "sublabel": "http/sesion-05.http"
+    },
+    {
+      "id": "orq",
+      "type": "backend",
+      "label": "cja-msa-cr-orchestrator",
+      "sublabel": ":8083 · dirige y deshace",
+      "explanation": "La máquina de estados ahora sabe deshacer: un rechazo lleva la saga a FAILED o a COMPENSATED en orden inverso. Cada comando que sale y cada respuesta que llega quedan en saga_step."
+    },
+    {
+      "id": "kafka",
+      "type": "messagebus",
+      "label": "Kafka",
+      "sublabel": "*.commands · saga.replies · dlq"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "cja-msa-cr-transfers",
+      "sublabel": ":8082 · perfil orchestration",
+      "explanation": "Responde CreditRejected cuando la red rechaza, y atiende FailTransfer y CompensateTransfer."
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "cja-msa-cr-accounts",
+      "sublabel": ":8081 · perfil orchestration",
+      "explanation": "Responde FundsRejected sin saldo, atiende ReleaseFunds, ignora comandos repetidos y aparta en accounts.commands.dlq los que fallan siempre."
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": ":8090 · FAIL- rechaza"
+    },
+    {
+      "id": "dbo",
+      "type": "database",
+      "label": "db_cr_orchestrator",
+      "sublabel": "transfer_saga · saga_step"
+    },
+    {
+      "id": "redis",
+      "type": "database",
+      "label": "Redis",
+      "sublabel": "accounts:processed:*"
+    },
+    {
+      "id": "dbc",
+      "type": "database",
+      "label": "db_cr_accounts",
+      "sublabel": "account · reservation"
+    }
+  ],
+  "connections": [
+    {
+      "id": "c1",
+      "from": "cliente",
+      "to": "orq",
+      "label": "POST /transfers",
+      "variant": "emphasis"
+    },
+    {
+      "id": "c2",
+      "from": "orq",
+      "to": "dbo",
+      "label": "estado y auditoría"
+    },
+    {
+      "id": "c3",
+      "from": "orq",
+      "to": "kafka",
+      "label": "comandos y respuestas",
+      "variant": "dashed"
+    },
+    {
+      "id": "c4",
+      "from": "transf",
+      "to": "kafka",
+      "label": "transfers.commands · saga.replies",
+      "variant": "dashed"
+    },
+    {
+      "id": "c5",
+      "from": "cuentas",
+      "to": "kafka",
+      "label": "accounts.commands · dlq",
+      "variant": "dashed"
+    },
+    {
+      "id": "c6",
+      "from": "transf",
+      "to": "red",
+      "label": "POST /credits"
+    },
+    {
+      "id": "c7",
+      "from": "cuentas",
+      "to": "redis",
+      "label": "mensajes procesados"
+    },
+    {
+      "id": "c8",
+      "from": "cuentas",
+      "to": "dbc",
+      "label": "saldo y reserva"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Listo desde el inicio",
+      "items": [
+        "Contrato con los comandos que deshacen y las respuestas de rechazo",
+        "Tabla saga_step, su repositorio y GET /sagas/{id}/steps"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "En vivo hoy",
+      "items": [
+        "Rechazos y compensación inversa en los tres servicios",
+        "Idempotencia y DLQ en accounts, y la auditoría de cada paso"
+      ]
+    }
+  ]
+}

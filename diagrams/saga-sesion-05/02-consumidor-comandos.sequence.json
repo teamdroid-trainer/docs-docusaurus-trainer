@@ -1,0 +1,162 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "accounts atiende comandos: idempotencia afuera, reintentos adentro, DLQ al final",
+    "output": "static/diagrams/saga-sesion-05/02-consumidor-comandos.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "dashed": {
+          "label": "mensaje Kafka"
+        },
+        "security": {
+          "label": "fallo / DLQ"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "kafka",
+      "type": "messagebus",
+      "label": "Kafka",
+      "sublabel": "accounts.commands"
+    },
+    {
+      "id": "cons",
+      "type": "backend",
+      "label": "SagaCommandsConsumer",
+      "sublabel": "accounts"
+    },
+    {
+      "id": "redis",
+      "type": "database",
+      "label": "Redis",
+      "sublabel": "accounts:processed:*"
+    },
+    {
+      "id": "caso",
+      "type": "backend",
+      "label": "Caso de uso",
+      "sublabel": "T1 · T3 · liberar"
+    },
+    {
+      "id": "dlq",
+      "type": "messagebus",
+      "label": "DLQ",
+      "sublabel": "accounts.commands.dlq"
+    }
+  ],
+  "segments": [
+    {
+      "from": 150,
+      "to": 300,
+      "label": "Primera entrega"
+    },
+    {
+      "from": 330,
+      "to": 404,
+      "label": "Entrega repetida"
+    },
+    {
+      "from": 434,
+      "to": 564,
+      "label": "Comando imposible"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "kafka",
+      "to": "cons",
+      "y": 160,
+      "label": "1 · ReserveFunds",
+      "variant": "dashed"
+    },
+    {
+      "id": "m2",
+      "from": "cons",
+      "to": "redis",
+      "y": 204,
+      "label": "2 · ¿messageId procesado?",
+      "note": "no"
+    },
+    {
+      "id": "m3",
+      "from": "cons",
+      "to": "caso",
+      "y": 248,
+      "label": "3 · reservar el monto",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m4",
+      "from": "cons",
+      "to": "redis",
+      "y": 294,
+      "label": "4 · marcar messageId",
+      "note": "después de procesar"
+    },
+    {
+      "id": "m5",
+      "from": "kafka",
+      "to": "cons",
+      "y": 340,
+      "label": "5 · mismo messageId",
+      "variant": "dashed"
+    },
+    {
+      "id": "m6",
+      "from": "cons",
+      "to": "redis",
+      "y": 384,
+      "label": "6 · ¿messageId procesado?",
+      "note": "sí: sin respuesta"
+    },
+    {
+      "id": "m7",
+      "from": "kafka",
+      "to": "cons",
+      "y": 444,
+      "label": "7 · ConfirmDebit sin reserva",
+      "variant": "dashed"
+    },
+    {
+      "id": "m8",
+      "from": "cons",
+      "to": "caso",
+      "y": 488,
+      "label": "8 · 1 intento + 3 reintentos",
+      "variant": "security",
+      "note": "1 s, 2 s, 4 s"
+    },
+    {
+      "id": "m9",
+      "from": "cons",
+      "to": "dlq",
+      "y": 558,
+      "label": "9 · comando apartado",
+      "variant": "security",
+      "note": "el consumidor sigue"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "El orden importa",
+      "items": [
+        "Los reintentos envuelven al paso; la idempotencia envuelve a los reintentos",
+        "Solo se marca lo que terminó bien"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Rechazo no es fallo",
+      "items": [
+        "Sin saldo, el paso termina bien con FundsRejected: no se reintenta"
+      ]
+    }
+  ]
+}

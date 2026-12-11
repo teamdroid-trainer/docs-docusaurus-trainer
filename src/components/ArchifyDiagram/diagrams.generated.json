@@ -83,6 +83,41 @@
     "sourceSha256": "2621c3378913c1714f78eb18a02ba384c74631eff2dc982d8b5d230a784894ff",
     "archify": "3.3.4"
   },
+  "saga-sesion-05/01-laboratorio.architecture": {
+    "title": "El laboratorio de la sesión 5: el orquestador deshace y deja registro de cada paso",
+    "type": "architecture",
+    "src": "/diagrams/saga-sesion-05/01-laboratorio.architecture.html",
+    "sourceSha256": "992e2a7983da04136c88ada089ad1bead6f8610697d9f2a4042f5101e3a79266",
+    "archify": "3.3.4"
+  },
+  "saga-sesion-05/02-auditoria-paso.sequence": {
+    "title": "Auditoría de un paso: se anota antes de mandar y se cierra con la respuesta",
+    "type": "sequence",
+    "src": "/diagrams/saga-sesion-05/02-auditoria-paso.sequence.html",
+    "sourceSha256": "e927e5feab966d5cc6c6d7bbc34f086cd83facc172e9a52514b28beb26cfe7d4",
+    "archify": "3.3.4"
+  },
+  "saga-sesion-05/02-consumidor-comandos.sequence": {
+    "title": "accounts atiende comandos: idempotencia afuera, reintentos adentro, DLQ al final",
+    "type": "sequence",
+    "src": "/diagrams/saga-sesion-05/02-consumidor-comandos.sequence.html",
+    "sourceSha256": "3728c5f1af2018112ec57fbb0c5200e8d7626b8ce2afddbda6877dfedb838575",
+    "archify": "3.3.4"
+  },
+  "saga-sesion-05/02-estados-compensacion.lifecycle": {
+    "title": "La máquina de estados con rechazos: cada fallo tiene su camino de vuelta",
+    "type": "lifecycle",
+    "src": "/diagrams/saga-sesion-05/02-estados-compensacion.lifecycle.html",
+    "sourceSha256": "16dd91b4df82134b46e2a1d872b404e75ceff0ce7d67ebf567dae5cde6eae2af",
+    "archify": "3.3.4"
+  },
+  "saga-sesion-05/03-compensacion-pasos.sequence": {
+    "title": "Compensación orquestada (FAIL-): qué bloque de pasos programa cada flecha",
+    "type": "sequence",
+    "src": "/diagrams/saga-sesion-05/03-compensacion-pasos.sequence.html",
+    "sourceSha256": "e292e8b6ce1f84da7fd3e1d3797456f2722528f050f3b137836e4cac4b97c577",
+    "archify": "3.3.4"
+  },
   "saga/01-dos-fases-2pc.sequence": {
     "title": "2PC: si el coordinador cae, las filas quedan bloqueadas",
     "type": "sequence",

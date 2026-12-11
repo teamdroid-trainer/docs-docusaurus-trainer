@@ -86,19 +86,25 @@ def _segments(lines):
         head = lines[i].lstrip()
         is_marker = head.startswith(('//', '#')) or re.match(r'/\*\* PASO \d', head)
         if m and is_marker and 'SESIÓN' not in lines[i]:
-            n, j = int(m.group(1)), i + 1
+            n, j, depth = int(m.group(1)), i + 1, 0
             while j < len(lines):
                 s = lines[j].strip()
-                if not s or PASO.search(lines[j]) or s.startswith('default') or s == '}':
+                if not s or PASO.search(lines[j]):
                     break
                 # annotations added to an existing type end before its declaration
                 if TYPE_DECL.match(lines[j]):
                     break
+                # the default of a switch the block did not open, or a brace that
+                # closes something opened before the block, are not part of it
+                if depth <= 0 and s.startswith('default'):
+                    break
+                depth += lines[j].count('{') - lines[j].count('}')
+                if depth < 0:
+                    break
                 j += 1
-            # a block that opens a method or class ends with its closing brace
-            opened = sum(l.count('{') - l.count('}') for l in lines[i:j])
-            if opened > 0 and j < len(lines) and lines[j].strip() == '}':
-                j += 1
+                # a block that opens a method or class ends with its closing brace
+                if depth == 0 and s.startswith('}') and j - i > 1 and '{' in ''.join(lines[i:j - 1]):
+                    break
             segs.append((n, i, j))
             i = j
         else:
