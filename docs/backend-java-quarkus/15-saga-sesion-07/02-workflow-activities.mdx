@@ -1,0 +1,229 @@
+---
+id: s07-workflow-activities
+title: "2. Workflow, activities, reintentos y timeouts"
+sidebar_label: "2. Conceptos"
+description: "Los conceptos que usa el live coding de la sesión 7: la frontera entre workflow y activities, el determinismo que hace posible el replay, reintentos y timeouts declarativos, el puente con las respuestas de Kafka y el cliente que arranca la saga."
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Workflow, activities, reintentos y timeouts
+
+La teoría de Temporal está en [Ejecución durable con Temporal](../patron-saga/saga-temporal).
+Esta página la aplica al laboratorio: qué va en el workflow, qué va en una
+activity, y cómo se resuelven los reintentos y la espera de las respuestas.
+
+## Workflow y activities: la frontera
+
+<ArchifyDiagram id="saga-sesion-07/02-workflow-activity.sequence" minHeight={700} />
+
+| | Workflow | Activity |
+|---|---|---|
+| Qué es | La saga: el orden de los pasos | Un paso con efectos de lado |
+| Hace I/O | **Nunca** | Sí: manda el comando y espera la respuesta |
+| Inyección CDI | No (rompería el replay) | Sí |
+| Si el proceso se cae | Temporal lo repite desde el historial | Se reintenta según su política |
+| En el laboratorio | `TransferWorkflowImpl` | `TransferActivitiesImpl` |
+
+Los pasos son los mismos comandos del contrato de siempre:
+
+| Activity | Comando | Respuesta que espera |
+|---|---|---|
+| `initiateTransfer` | `InitiateTransfer` → `transfers` | `TransferInitiated` |
+| `reserveFunds` (T1) | `ReserveFunds` → `accounts` | `FundsReserved` o `FundsRejected` |
+| `creditTransfer` (T2) | `CreditTransfer` → `transfers` | `TransferCredited` o `CreditRejected` |
+| `confirmDebit` (T3) | `ConfirmDebit` → `accounts` | `DebitConfirmed` |
+| `completeTransfer` | `CompleteTransfer` → `transfers` | `TransferCompleted` |
+
+<Tabs>
+<TabItem value="interfaz" label="La interfaz">
+
+El workflow es un contrato Java. Tiene un método principal, una **consulta**
+(lee el estado sin tocar la ejecución) y una **señal** (un mensaje externo con
+la saga en marcha); ambas se usan en la sesión 8.
+
+```java title="TransferWorkflow"
+@WorkflowInterface
+public interface TransferWorkflow {
+
+    @WorkflowMethod
+    TransferState execute(TransferRequest request);
+
+    @QueryMethod
+    TransferState state();
+
+    @SignalMethod
+    void cancel(String reason);
+}
+```
+
+</TabItem>
+<TabItem value="pasos" label="Los pasos">
+
+Los pasos del camino feliz, en el orden en que se leen:
+
+```java title="TransferWorkflowImpl: el camino feliz"
+step(TransferStatus.INITIATING_TRANSFER);
+activities.initiateTransfer(r.transferId(), r.sourceAccount(), r.targetAccount(), r.amount());
+
+step(TransferStatus.RESERVING_FUNDS);
+activities.reserveFunds(r.transferId(), r.sourceAccount(), r.amount());       // T1
+
+step(TransferStatus.CREDITING);
+activities.creditTransfer(r.transferId());                                    // T2
+
+step(TransferStatus.CONFIRMING_DEBIT);
+activities.confirmDebit(r.transferId());                                      // T3
+
+step(TransferStatus.COMPLETING);
+activities.completeTransfer(r.transferId());
+
+step(TransferStatus.COMPLETED);
+```
+
+Compárese con el orquestador propio: allá estas líneas eran `SagaStatus.next()`,
+un `switch` en `OrchestrateTransferService` y un consumidor que mapeaba cada
+respuesta a su paso.
+
+</TabItem>
+</Tabs>
+
+## Determinismo: la regla del workflow
+
+Temporal reconstruye el estado de un workflow **volviéndolo a ejecutar** desde su
+historial (*replay*). Para que dé el mismo resultado, el código del workflow no
+puede depender de nada que cambie entre ejecuciones.
+
+| No usar en el workflow | Usar |
+|---|---|
+| `Instant.now()`, `LocalDateTime.now()` | `Workflow.currentTimeMillis()` |
+| `UUID.randomUUID()`, `Random` | `Workflow.randomUUID()`, `Workflow.newRandom()` |
+| `Thread.sleep` | `Workflow.sleep` |
+| Kafka, HTTP, JDBC | Una **activity** |
+
+En el laboratorio, la hora de `createdAt` y `updatedAt` sale del reloj del
+workflow, no del sistema:
+
+```java title="TransferWorkflowImpl: la hora del workflow"
+private static Instant now() {
+    return Instant.ofEpochMilli(Workflow.currentTimeMillis());
+}
+```
+
+:::warning Cambiar el orden de los pasos
+Reordenar los pasos de un workflow con ejecuciones en curso rompe su replay
+(`NonDeterministicException`). En producción se versiona con
+`Workflow.getVersion`.
+:::
+
+## Reintentos y timeouts: configuración, no código
+
+Todas las activities del workflow comparten una política que se declara una vez:
+
+```java title="TransferWorkflowImpl: la política de las activities"
+private final TransferActivities activities = Workflow.newActivityStub(TransferActivities.class,
+        ActivityOptions.newBuilder()
+                .setStartToCloseTimeout(Duration.ofSeconds(10))
+                .setRetryOptions(RetryOptions.newBuilder()
+                        .setMaximumAttempts(3)
+                        .setInitialInterval(Duration.ofSeconds(1))
+                        .setBackoffCoefficient(2.0)
+                        .setDoNotRetry(TransferFailures.FUNDS_REJECTED, TransferFailures.CREDIT_REJECTED)
+                        .build())
+                .build());
+```
+
+| Opción | Valor | Qué hace |
+|---|---|---|
+| `setStartToCloseTimeout` | 10 s | Tiempo máximo **por intento** |
+| `setMaximumAttempts` | 3 | Intentos antes de dar la activity por fallida |
+| `setInitialInterval` y `setBackoffCoefficient` | 1 s, x2 | Espera entre intentos: 1 s, luego 2 s |
+| `setDoNotRetry` | `FundsRejected`, `CreditRejected` | Fallas de negocio que no se reintentan |
+
+Las dos clases de falla se tratan distinto, igual que en la sesión 5:
+
+| Falla | Ejemplo | Qué pasa |
+|---|---|---|
+| **Técnica** | El servicio no respondió a tiempo | La activity se reintenta |
+| **De negocio** | `FundsRejected`, `CreditRejected` | `ApplicationFailure` no reintentable: el workflow decide (sesión 8) |
+
+```java title="TransferActivitiesImpl: un rechazo no se reintenta"
+if (reply instanceof SagaReply.FundsRejected) {
+    throw ApplicationFailure.newNonRetryableFailure("Funds rejected", TransferFailures.FUNDS_REJECTED);
+}
+```
+
+## Esperar la respuesta de Kafka dentro de una activity
+
+Los servicios no responden por REST sino por `saga.replies`. Una activity es
+síncrona, así que `SagaReplyBus` **manda el comando y bloquea el hilo** hasta que
+llega la respuesta esperada o vence el tiempo. Bloquear es correcto aquí: las
+activities corren en hilos del worker de Temporal, no en el event loop.
+
+| Pieza | Qué hace |
+|---|---|
+| `call(...)` | Registra quién espera, manda el comando con el `transferId` como clave y espera el `CompletableFuture` |
+| `@Incoming("saga-replies")` | Entrega cada respuesta a quien la espera; ignora las que nadie espera |
+| `saga.reply-timeout` | 8 s: **menor** que el timeout de 10 s de la activity |
+
+:::info Un grupo de Kafka por instancia
+La activity que espera puede estar en cualquier instancia del worker, así que
+cada instancia lee **todas** las respuestas: su `group.id` lleva un uuid
+(`cja-msa-cr-temporal-${quarkus.uuid}`) y empieza en `latest`. Cada reinicio crea
+un grupo nuevo.
+:::
+
+El orquestador propio hacía el trabajo inverso: guardaba el estado en una tabla y
+la respuesta **hacía avanzar** la máquina. Aquí la respuesta solo se entrega.
+
+## El cliente: arrancar, esperar y consultar
+
+`TransferResource` no ejecuta pasos: arranca el workflow y espera su resultado.
+Mantiene el contrato del orquestador propio: `200` con el estado final, o `202` si
+a los 30 segundos no terminó.
+
+```java title="TransferResource: arrancar la saga"
+String transferId = UUID.randomUUID().toString();
+TransferWorkflow workflow = stub(transferId, true);
+
+WorkflowClient.start(workflow::execute,
+        new TransferRequest(transferId, dto.sourceAccount(), dto.targetAccount(), dto.amount()));
+
+try {
+    TransferState end = WorkflowStub.fromTyped(workflow).getResult(30, TimeUnit.SECONDS, TransferState.class);
+    return Response.ok(end).build();
+} catch (TimeoutException e) {
+    return Response.accepted(stub(transferId, false).state()).build();
+}
+```
+
+:::tip El workflowId es la clave de idempotencia
+El id del workflow es `transfer-<transferId>`. Arrancar dos veces el mismo id no
+crea dos sagas: Temporal rechaza el segundo `start`. Era el trabajo de las
+claves de idempotencia en Redis.
+:::
+
+## Configuración
+
+Todo lo que Temporal necesita del servicio cabe en dos propiedades. Los
+workflows y las activities se detectan solos por sus anotaciones.
+
+```properties title="application.properties"
+quarkus.temporal.connection.target=${TEMPORAL_TARGET:localhost:7233}
+quarkus.temporal.worker.task-queue=${TEMPORAL_TASK_QUEUE:transfers}
+```
+
+:::note La versión de la extensión
+La extensión `quarkus-temporal` `1.0.x` es la línea para Quarkus 3.x (usa el SDK
+de Temporal Java 1.40); la `4.x` es para Quarkus 4. Los nombres de las
+propiedades pueden variar entre versiones.
+:::
+
+## Comprueba lo aprendido
+
+1. ¿Por qué `Instant.now()` dentro del workflow produciría un error al repetir la
+   ejecución, y qué se usa en su lugar?
+2. `saga.reply-timeout` es de 8 s y el timeout de la activity de 10 s. ¿Qué pasaría
+   si fuera al revés?
+3. ¿Por qué `FundsRejected` está en `setDoNotRetry` y un timeout de respuesta no?

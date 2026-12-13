@@ -1,0 +1,86 @@
+---
+id: s08-punto-de-partida
+title: "1. Punto de partida de la sesión 8"
+sidebar_label: "1. Punto de partida"
+description: "Sesión 8 del laboratorio Saga: la saga en Temporal con compensaciones en orden inverso, una consulta y una señal sobre la saga en ejecución, y pruebas de fallo y recuperación."
+---
+
+# Punto de partida de la sesión 8
+
+Al final de la sesión 7 la transferencia llegaba a `COMPLETED`, y un error
+transitorio se reintentaba solo. Hoy la saga aprende a **deshacer**: cuando el
+crédito se rechaza, Temporal ejecuta las compensaciones en orden inverso, sin que
+programemos estados ni comandos de vuelta. También se **consulta** y se
+**cancela** una saga mientras corre, y se prueba qué pasa cuando algo falla.
+
+<ArchifyDiagram id="saga-sesion-07/01-laboratorio.architecture" minHeight={620} />
+
+:::info Objetivo de la sesión
+Un crédito rechazado o una cancelación terminan en `COMPENSATED` con la reserva
+devuelta. Si el proceso se detiene, la ejecución continúa al reiniciarlo.
+:::
+
+## Agenda de las 2 horas
+
+| Tiempo | Bloque |
+|---|---|
+| 0:00 - 0:10 | Demo: un rechazo con el orquestador propio y con Temporal |
+| 0:10 - 0:30 | [Conceptos](./s08-saga-fallos): `Saga`, tipos de falla, query, signal y pruebas |
+| 0:30 - 1:50 | Live coding: compensaciones, consulta, cancelación y pruebas del workflow |
+| 1:50 - 2:00 | Verificación final y lo que falta |
+
+## Interfaces del laboratorio
+
+Las mismas de la sesión 7. Para esta sesión conviene tener abierta la
+**Temporal UI** (http://localhost:8093): muestra cada intento fallido, cada
+compensación y el estado final de la saga.
+
+:::warning Requisito: los servicios de la sesión 5
+Las compensaciones mandan `ReleaseFunds` y `CompensateTransfer`, y los rechazos
+llegan como `FundsRejected` y `CreditRejected`. `accounts` y `transfers` deben
+estar como al final de la [sesión 5](../saga-sesion-05/s05-compensacion-robustez-auditoria):
+con una versión anterior no responden a esos comandos y la compensación se agota
+por tiempo.
+:::
+
+## Qué ya está construido
+
+| Pieza | Estado al inicio de la sesión |
+|---|---|
+| Workflow, activities y cliente | Camino feliz, política de reintentos y `POST /transfers` de la sesión 7 |
+| `releaseFunds`, `compensateTransfer`, `failTransfer` | Declaradas en `TransferActivities` y en `TransferActivitiesImpl` |
+| `TransferStatus` | Con `COMPENSATING`, `COMPENSATED` y `FAILED` |
+| `accounts`, `transfers`, `red-pagos` | Los de la sesión 5: no cambian |
+
+## Demo: la misma compensación, dos formas
+
+Una transferencia a una cuenta que la red rechaza:
+
+```http title="cja-msa-cr-temporal/http/temporal.http"
+POST http://localhost:8083/transfers
+Content-Type: application/json
+
+{"sourceAccount": "001-0001", "targetAccount": "FAIL-002-1234567890", "amount": 50.00}
+```
+
+Termina en `COMPENSATED` y `GET /accounts/001-0001` vuelve a mostrar la reserva
+en `0.00`. En la Temporal UI se ven las compensaciones en el orden inverso al
+de los pasos.
+
+| Pregunta | Orquestador propio | Temporal |
+|---|---|---|
+| ¿Cómo sabe qué deshacer? | Estados `RELEASING_FUNDS` y `COMPENSATING_TRANSFER`, y `onFailure()` | `saga.addCompensation(...)` antes de cada paso |
+| ¿Quién las ejecuta en orden inverso? | `next()` y el consumidor de respuestas | `saga.compensate()` |
+| ¿Cómo se consulta la saga? | `GET /sagas/{id}` sobre una tabla | `@QueryMethod state()` |
+| ¿Se puede cancelar en marcha? | No existe | `@SignalMethod cancel()` |
+
+:::tip La idea del día
+Registrar la compensación **antes** del paso, y dejar que `Saga` las ejecute al
+revés. El workflow no necesita estados de vuelta: el orden inverso sale solo.
+:::
+
+## Comprueba lo aprendido
+
+1. ¿Por qué la compensación se registra antes del paso y no después?
+2. Si la reserva se rechaza, ¿se llama a `releaseFunds`? ¿Por qué?
+3. ¿Qué diferencia hay entre una consulta y una señal?
