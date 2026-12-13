@@ -1,0 +1,175 @@
+---
+id: s08-saga-fallos
+title: "2. Saga, consultas, señales y pruebas de fallo"
+sidebar_label: "2. Conceptos"
+description: "Los conceptos que usa el live coding de la sesión 8: compensaciones con la clase Saga en orden inverso, qué falla compensa y cuál no, consulta y señal sobre una saga en ejecución, recuperación tras una caída y pruebas del workflow en memoria."
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Saga, consultas, señales y pruebas de fallo
+
+La sesión 7 dejó la saga que avanza. Esta página explica cómo vuelve atrás y cómo
+se interactúa con ella en ejecución. La teoría de la compensación está en
+[Coreografía y orquestación](../patron-saga/saga-coreografia-orquestacion) y la
+del orquestador propio en la [sesión 5](../saga-sesion-05/s05-compensacion-robustez-auditoria).
+
+## Compensación en orden inverso con `Saga`
+
+<ArchifyDiagram id="saga-sesion-08/02-compensacion-saga.sequence" minHeight={780} />
+
+`Saga` es una clase del SDK de Temporal: guarda las compensaciones en una lista y
+`compensate()` las ejecuta **del último registro al primero**.
+
+```java title="TransferWorkflowImpl: registrar antes de cada paso"
+Saga saga = new Saga(new Saga.Options.Builder().setParallelCompensation(false).build());
+
+saga.addCompensation(activities::compensateTransfer, r.transferId());   // C2 (corre de última)
+saga.addCompensation(activities::releaseFunds, r.transferId());         // C1 (corre primero)
+step(TransferStatus.RESERVING_FUNDS);
+activities.reserveFunds(r.transferId(), r.sourceAccount(), r.amount()); // T1
+```
+
+| Decisión | Por qué |
+|---|---|
+| Registrar **antes** del paso | Si el paso se ejecutó pero su respuesta se perdió por un timeout, igual se compensa. Por eso `releaseFunds` y `compensateTransfer` deben ser **idempotentes** |
+| `setParallelCompensation(false)` | Primero se libera la reserva (C1) y después se cierra la transferencia (C2), nunca a la vez |
+| C2 se registra antes que C1 | Se ejecutan al revés: C1 primero |
+
+## Qué falla compensa y cuál no
+
+El workflow envuelve los pasos en un `try` y decide según el tipo de falla:
+
+<Tabs>
+<TabItem value="decision" label="La decisión">
+
+| Falla | En qué paso | Qué hace el workflow | Estado final |
+|---|---|---|---|
+| `FundsRejected` | `reserveFunds` | No se reservó nada: `failTransfer` y listo | `FAILED` |
+| `CreditRejected` | `creditTransfer` | `saga.compensate()`: C1 y luego C2 | `COMPENSATED` |
+| Timeout agotado (3 intentos) | Cualquiera | `saga.compensate()` | `COMPENSATED` |
+| `TransferCancelled` (señal) | Después de reservar | `saga.compensate()` | `COMPENSATED` |
+
+</TabItem>
+<TabItem value="codigo" label="El código">
+
+```java title="TransferWorkflowImpl: el catch que decide"
+} catch (TemporalFailure e) {
+    // accounts rechazó la reserva: no se reservó nada, no hay qué deshacer
+    if (TransferFailures.FUNDS_REJECTED.equals(failureType(e))) {
+        activities.failTransfer(r.transferId(), "Funds rejected by accounts");
+        state = state.with(TransferStatus.FAILED, now(), "Funds rejected by accounts");
+        return state;
+    }
+    // Cualquier otra falla: deshacer lo hecho, en orden inverso
+    state = state.with(TransferStatus.COMPENSATING, now(), failureType(e));
+    saga.compensate();
+    state = state.with(TransferStatus.COMPENSATED, now(), failureType(e));
+    return state;
+}
+```
+
+</TabItem>
+</Tabs>
+
+<ArchifyDiagram id="saga-sesion-08/02-estados-workflow.lifecycle" minHeight={460} />
+
+:::warning Si la compensación también falla
+Las compensaciones son activities y usan la misma política: 3 intentos. Si se
+agotan, `saga.compensate()` lanza una excepción y el workflow termina como
+**fallido**, con la reserva sin devolver. Con servicios que no atienden
+`ReleaseFunds` es lo que ocurre. En producción las compensaciones se reintentan
+sin límite (`setMaximumAttempts(0)`): una saga que no puede deshacerse debe
+quedarse reintentando a la vista de todos, no rendirse.
+:::
+
+## Consulta y señal: hablar con una saga en ejecución
+
+| | Consulta (`@QueryMethod`) | Señal (`@SignalMethod`) |
+|---|---|---|
+| Para qué | Leer el estado | Mandar un mensaje a la saga |
+| Cambia la ejecución | No | Sí, pero lo decide el workflow |
+| En el laboratorio | `GET /transfers/{id}` → `state()` | `POST /transfers/{id}/cancellation` → `cancel(reason)` |
+| Orquestador propio | `GET /sagas/{id}` sobre una tabla | No existe |
+
+La señal solo **guarda el motivo**. El workflow la convierte en falla en un punto
+seguro, entre T1 y T2, y de ahí en adelante la compensación es la de siempre:
+
+```java title="TransferWorkflowImpl: la señal y su punto seguro"
+@Override
+public void cancel(String reason) {
+    this.cancelReason = reason == null ? "cancelled" : reason;
+}
+
+private void failIfCancelled() {
+    if (cancelReason != null) {
+        throw ApplicationFailure.newNonRetryableFailure(cancelReason, TransferFailures.CANCELLED);
+    }
+}
+```
+
+:::info La consulta funciona aunque la saga ya terminó
+Temporal reconstruye el estado desde el historial, así que `GET /transfers/{id}`
+responde también para sagas completadas. Un id que Temporal no conoce da `404`.
+:::
+
+## Si el proceso se cae
+
+El Temporal Server guarda cada resultado de activity en el historial. Si el worker
+se detiene a mitad de una saga, otro worker (o el mismo, al reiniciar) **repite el
+método del workflow desde el principio**: las activities ya completadas devuelven
+el resultado guardado en lugar de ejecutarse otra vez, y la saga sigue en el paso
+que faltaba.
+
+| | Orquestador propio (sesión 5) | Temporal |
+|---|---|---|
+| Dónde está el estado | Tabla `transfer_saga` | Historial en el servidor |
+| Quién retoma las sagas pendientes | Código de recuperación al arrancar | Automático |
+| Qué se programó | Releer las sagas sin estado final y reenviar su comando | Nada |
+
+La consecuencia es la regla de la sesión 7: el workflow debe ser determinista. Y
+una activity puede ejecutarse **más de una vez** (un intento que llegó a mandar el
+comando pero no a registrar su resultado), así que los comandos deben ser
+idempotentes, como ya lo son en `accounts` y `transfers`.
+
+## Probar la saga sin infraestructura
+
+`TestWorkflowEnvironment` ejecuta el workflow **en memoria y con tiempo simulado**.
+Las activities son dobles que anotan lo que les pidieron y fallan cuando la prueba
+lo indica: no hay Kafka, PostgreSQL ni servidor de Temporal.
+
+| Prueba | Qué comprueba |
+|---|---|
+| Camino feliz | Los cinco pasos en orden y `COMPLETED` |
+| Reserva rechazada | `FAILED`, sin `releaseFunds` ni `compensateTransfer` |
+| Crédito rechazado | `COMPENSATED`; `releaseFunds` antes que `compensateTransfer`; `confirmDebit` nunca corrió |
+| Falla técnica que se recupera | 3 llamadas a `creditTransfer` y `COMPLETED` |
+| Falla técnica que no se recupera | 3 llamadas y `COMPENSATED` |
+| Señal de cancelación | `COMPENSATED` con el motivo `TransferCancelled` |
+| Consulta | `state()` responde con la saga en marcha |
+
+```java title="TransferWorkflowTest: crédito rechazado"
+@Test
+void creditRejected_compensatesInReverseOrder() {
+    activities.rejectCredit = true;
+
+    TransferState end = run("t-3");
+
+    assertEquals(TransferStatus.COMPENSATED, end.status());
+    // C1 (liberar la reserva) antes que C2 (cerrar la transferencia); T3 nunca corrió
+    assertEquals(List.of("initiate", "reserve", "credit", "releaseFunds", "compensateTransfer"), activities.calls);
+}
+```
+
+Con el orquestador propio, probar un escenario de compensación exigía levantar
+Kafka y PostgreSQL. Aquí corre con `./gradlew test`, en segundos.
+
+## Comprueba lo aprendido
+
+1. ¿Por qué una cancelación recibida **antes** de reservar no debería compensar
+   con `releaseFunds`? ¿Cómo lo evita el workflow?
+2. Una activity se ejecutó y el servicio respondió, pero el worker se cayó antes
+   de guardar el resultado. ¿Qué ocurre al reintentarla y qué lo hace seguro?
+3. ¿Qué pasaría con las sagas en curso si cambias el orden de dos pasos y
+   despliegas sin versionar?

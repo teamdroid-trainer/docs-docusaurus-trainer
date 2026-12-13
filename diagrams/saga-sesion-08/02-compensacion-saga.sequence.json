@@ -1,0 +1,171 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Crédito rechazado: Saga.compensate deshace en orden inverso",
+    "output": "static/diagrams/saga-sesion-08/02-compensacion-saga.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "dashed": {
+          "label": "comando o respuesta por Kafka"
+        },
+        "security": {
+          "label": "rechazo / compensación"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Cliente",
+      "sublabel": "http"
+    },
+    {
+      "id": "app",
+      "type": "backend",
+      "label": "cja-msa-cr-temporal",
+      "sublabel": ":8083 · workflow"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "transfers",
+      "sublabel": ":8082"
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "accounts",
+      "sublabel": ":8081"
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": ":8090"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "cliente",
+      "to": "app",
+      "y": 160,
+      "label": "1 · POST /transfers",
+      "variant": "emphasis",
+      "note": "FAIL-002-1234567890"
+    },
+    {
+      "id": "m2",
+      "from": "app",
+      "to": "cuentas",
+      "y": 206,
+      "label": "2 · reserveFunds · T1",
+      "variant": "dashed",
+      "note": "registra C2 y C1 antes"
+    },
+    {
+      "id": "m3",
+      "from": "cuentas",
+      "to": "app",
+      "y": 252,
+      "label": "3 · FundsReserved",
+      "variant": "dashed"
+    },
+    {
+      "id": "m4",
+      "from": "app",
+      "to": "transf",
+      "y": 298,
+      "label": "4 · creditTransfer · T2",
+      "variant": "dashed"
+    },
+    {
+      "id": "m5",
+      "from": "transf",
+      "to": "red",
+      "y": 344,
+      "label": "5 · POST /credits"
+    },
+    {
+      "id": "m6",
+      "from": "red",
+      "to": "transf",
+      "y": 390,
+      "label": "6 · 422 ACCOUNT_NOT_FOUND",
+      "variant": "security"
+    },
+    {
+      "id": "m7",
+      "from": "transf",
+      "to": "app",
+      "y": 436,
+      "label": "7 · CreditRejected",
+      "variant": "security",
+      "note": "no se reintenta"
+    },
+    {
+      "id": "m8",
+      "from": "app",
+      "to": "cuentas",
+      "y": 482,
+      "label": "8 · releaseFunds · C1",
+      "variant": "security",
+      "note": "estado COMPENSATING"
+    },
+    {
+      "id": "m9",
+      "from": "cuentas",
+      "to": "app",
+      "y": 528,
+      "label": "9 · FundsReleased",
+      "variant": "dashed",
+      "note": "reserva a disponible"
+    },
+    {
+      "id": "m10",
+      "from": "app",
+      "to": "transf",
+      "y": 574,
+      "label": "10 · compensateTransfer · C2",
+      "variant": "security"
+    },
+    {
+      "id": "m11",
+      "from": "transf",
+      "to": "app",
+      "y": 620,
+      "label": "11 · TransferCompensated",
+      "variant": "dashed"
+    },
+    {
+      "id": "m12",
+      "from": "app",
+      "to": "cliente",
+      "y": 666,
+      "label": "12 · 200 COMPENSATED",
+      "variant": "return",
+      "note": "la reserva volvió a la cuenta"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "Orden inverso",
+      "items": [
+        "Se registró primero C2 y después C1: corre C1 y luego C2"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Sin código de orquestación",
+      "items": [
+        "No hay estados RELEASING ni COMPENSATING_TRANSFER que programar"
+      ]
+    }
+  ]
+}
