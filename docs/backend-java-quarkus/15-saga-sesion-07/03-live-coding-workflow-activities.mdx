@@ -1,0 +1,1085 @@
+---
+id: s07-live-coding-workflow-activities
+title: "3. Live coding: la transferencia como workflow"
+sidebar_label: "3. Live coding"
+description: "Guía paso a paso de la sesión 7: 12 pasos para levantar Temporal, escribir la transferencia como un workflow con sus activities, conectarlas a los servicios por Kafka y arrancar la saga desde una API REST."
+---
+
+# Live coding: la transferencia como workflow
+
+Hoy no se toca `accounts`, `transfers` ni `red-pagos`: se construye un servicio
+nuevo, `cja-msa-cr-temporal`, que hace el trabajo del orquestador propio con
+Temporal. Lo que se arma, en el orden del flujo:
+
+1. Se levanta el servidor de Temporal junto al resto de la infraestructura.
+2. El servicio nuevo declara la saga como un workflow: cinco pasos, uno detrás de otro.
+3. Cada paso es una activity que manda su comando por Kafka y espera la respuesta.
+4. Una API REST arranca el workflow y devuelve su resultado.
+
+El contrato de comandos y respuestas es el de siempre: se copia del orquestador
+propio. Los 12 pasos se agrupan en cuatro bloques, y cada bloque termina con
+algo que se puede verificar.
+
+| Bloque | Pasos | Qué se construye | Resultado visible |
+|---|---|---|---|
+| A | 1-3 | Temporal en la infraestructura, el proyecto Gradle y su configuración | La Temporal UI responde; el servicio compila |
+| B | 4-7 | Los tipos, los pasos y el workflow | El workflow compila con su política de reintentos |
+| C | 8-10 | Las activities y el puente con las respuestas de Kafka | El servicio arranca y su salud muestra Temporal y los tres canales |
+| D | 11-12 | La API REST | `POST /transfers` responde `COMPLETED` y la historia está en la Temporal UI |
+
+## Bloque A · Temporal y el proyecto
+
+### Paso 1 · Temporal en la infraestructura
+
+Temporal usa el mismo PostgreSQL del laboratorio y crea sus propias bases. Va en
+un `profile`, así que el laboratorio normal no lo levanta.
+
+Agrega este bloque en `saga-infra`, al final de `services` y antes de `volumes`:
+
+```yaml title="saga-infra › docker-compose.yml"
+  # ----------------------------------------------------------
+  # Temporal (ejecución durable): REEMPLAZA al orquestador propio en
+  # cja-msa-cr-temporal. Está en un "profile": el laboratorio normal no lo levanta.
+  #   docker compose --profile temporal up -d
+  # Usa el mismo PostgreSQL (crea sus propias bases: temporal y temporal_visibility).
+  # ----------------------------------------------------------
+  temporal:
+    profiles: ["temporal"]
+    image: temporalio/auto-setup:1.29.7
+    container_name: saga-temporal
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - DB=postgres12
+      - DB_PORT=5432
+      - POSTGRES_USER=${POSTGRES_USER:-saga}
+      - POSTGRES_PWD=${POSTGRES_PASSWORD:-saga}
+      - POSTGRES_SEEDS=postgres
+    ports:
+      - "${TEMPORAL_PORT:-7233}:7233"
+    healthcheck:
+      test: ["CMD-SHELL", "tctl --address $$(hostname -i):7233 cluster health | grep -q SERVING"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    mem_limit: 512m
+
+  # Temporal UI: el historial de cada saga, paso a paso (reemplaza a la tabla saga_step)
+  temporal-ui:
+    profiles: ["temporal"]
+    image: temporalio/ui:2.60.1
+    container_name: saga-temporal-ui
+    depends_on:
+      temporal:
+        condition: service_healthy
+    environment:
+      - TEMPORAL_ADDRESS=temporal:7233
+      - TEMPORAL_CORS_ORIGINS=http://localhost:${TEMPORAL_UI_PORT:-8093}
+    ports:
+      - "${TEMPORAL_UI_PORT:-8093}:8080"
+    mem_limit: 256m
+```
+
+Y agrega estas variables al final de `.env.example`:
+
+```properties title="saga-infra › .env.example"
+TEMPORAL_PORT=7233
+TEMPORAL_UI_PORT=8093
+```
+
+### Paso 2 · El proyecto Gradle
+
+Es el mismo andamiaje de los otros servicios, sin Lombok, MapStruct ni ArchUnit,
+y con una dependencia nueva: la extensión de Temporal para Quarkus. Copia
+`gradlew`, `gradlew.bat`, la carpeta `gradle/`, `.editorconfig`, `.gitignore` y
+`.dockerignore` desde `cja-msa-cr-orchestrator`.
+
+Crea el archivo:
+
+```kotlin title="temporal › build.gradle.kts"
+// ============================================================
+// cja-msa-cr-temporal — Build Script
+// Quarkus | Java 21 LTS | Gradle Kotlin DSL
+// Rol en la saga: REEMPLAZA al orquestador propio (cja-msa-cr-orchestrator).
+// Misma API, mismos comandos y respuestas de Kafka, pero la saga la
+// ejecuta Temporal: sin tablas de estado, sin máquina de estados, sin
+// consumidor de respuestas que "haga avanzar" la saga.
+// ============================================================
+
+plugins {
+    java
+    id("io.quarkus")
+}
+
+repositories {
+    mavenCentral()
+    mavenLocal()
+}
+
+// ── BOM / Platform versions (definidas en gradle.properties) ──
+val quarkusPlatformGroupId: String by project
+val quarkusPlatformArtifactId: String by project
+val quarkusPlatformVersion: String by project
+
+// ── Versiones de librerías adicionales ───────────────────────
+// La extensión 1.0.x es la línea para Quarkus 3.x (la 4.x es para Quarkus 4).
+// Trae el SDK de Temporal Java 1.40.
+val quarkusTemporalVersion = "1.0.2"
+val temporalSdkVersion = "1.40.0"
+
+dependencies {
+    // ── Quarkus BOM (Bill of Materials) ──────────────────────
+    implementation(enforcedPlatform("${quarkusPlatformGroupId}:${quarkusPlatformArtifactId}:${quarkusPlatformVersion}"))
+
+    // ── Core: CDI (ArC) ──────────────────────────────────────
+    implementation("io.quarkus:quarkus-arc")
+
+    // ── Temporal: cliente + worker en el mismo servicio ──────
+    implementation("io.quarkiverse.temporal:quarkus-temporal:${quarkusTemporalVersion}")
+
+    // ── REST + JSON ──────────────────────────────────────────
+    implementation("io.quarkus:quarkus-rest")
+    implementation("io.quarkus:quarkus-rest-jackson")
+    implementation("io.quarkus:quarkus-hibernate-validator")
+
+    // ── Mensajería: Kafka (solo para hablar con accounts y transfers) ──
+    implementation("io.quarkus:quarkus-messaging-kafka")
+
+    // ── OpenAPI / Health ─────────────────────────────────────
+    implementation("io.quarkus:quarkus-smallrye-openapi")
+    implementation("io.quarkus:quarkus-smallrye-health")
+
+    // ── Testing ──────────────────────────────────────────────
+    testImplementation("io.quarkus:quarkus-junit5")
+    // Entorno de pruebas de Temporal: corre el workflow en memoria, con tiempo simulado
+    testImplementation("io.temporal:temporal-testing:${temporalSdkVersion}")
+}
+
+group = "cja.msa.cr.temporal"
+version = "1.0.0-SNAPSHOT"
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+    toolchain {
+        languageVersion.set(JavaLanguageVersion.of(21))
+    }
+}
+
+tasks.withType<JavaCompile> {
+    options.encoding = "UTF-8"
+    // -parameters: conserva nombres de parámetros (requerido por Quarkus/CDI)
+    options.compilerArgs.add("-parameters")
+}
+
+tasks.test {
+    useJUnitPlatform()
+    systemProperty("java.util.logging.manager", "org.jboss.logmanager.LogManager")
+}
+```
+
+Crea el archivo:
+
+```properties title="temporal › gradle.properties"
+# Versiones de la plataforma Quarkus (BOM) y del plugin de Gradle
+quarkusPluginId=io.quarkus
+quarkusPluginVersion=3.34.1
+quarkusPlatformGroupId=io.quarkus.platform
+quarkusPlatformArtifactId=quarkus-bom
+quarkusPlatformVersion=3.34.1
+```
+
+Crea el archivo:
+
+```kotlin title="temporal › settings.gradle.kts"
+pluginManagement {
+    val quarkusPluginVersion: String by settings
+    val quarkusPluginId: String by settings
+    repositories {
+        mavenCentral()
+        gradlePluginPortal()
+        mavenLocal()
+    }
+    plugins {
+        id(quarkusPluginId) version quarkusPluginVersion
+    }
+}
+rootProject.name = "cja-msa-cr-temporal"
+```
+
+:::note La versión de la extensión
+`quarkus-temporal` `1.0.2` es la línea para Quarkus 3.x y trae el SDK de Temporal
+Java 1.40. La línea `4.x` es para Quarkus 4: no la uses con este BOM.
+:::
+
+### Paso 3 · Configuración y contrato
+
+Todo lo que Temporal necesita del servicio son dos propiedades: dónde está el
+servidor y qué cola atiende el worker. Los workflows y las activities se
+detectan solos por sus anotaciones.
+
+Crea el archivo:
+
+```properties title="temporal › src/main/resources/application.properties"
+# ================================================================
+# cja-msa-cr-temporal - Quarkus Application Configuration
+# Rol en la saga: reemplaza al orquestador propio. Temporal dirige la saga.
+# Toda conexion externa se lee de variables de entorno: ${VARIABLE:valor-local}
+# ================================================================
+
+quarkus.application.name=${APP_NAME:cja-msa-cr-temporal}
+quarkus.application.version=${APP_VERSION:1.0.0-SNAPSHOT}
+# Mismo puerto que el orquestador propio: es un reemplazo, no se corren los dos a la vez
+quarkus.http.port=${HTTP_PORT:8083}
+quarkus.smallrye-health.root-path=/q/health
+
+# -- OpenAPI / Swagger UI -----------------------------------------
+quarkus.smallrye-openapi.path=/q/openapi
+quarkus.swagger-ui.always-include=true
+quarkus.swagger-ui.path=/swagger-ui
+mp.openapi.extensions.smallrye.info.title=Temporal Orchestrator API
+mp.openapi.extensions.smallrye.info.version=1.0.0
+mp.openapi.extensions.smallrye.info.description=Funds transfer saga executed by Temporal (durable execution).
+
+# -- TEMPORAL -------------------------------------------------------
+# Este es TODO lo que Temporal necesita: dónde está el servidor y qué cola atiende el worker.
+# Los workflows y las activities se detectan solos (@WorkflowInterface / @ActivityInterface).
+quarkus.temporal.connection.target=${TEMPORAL_TARGET:localhost:7233}
+quarkus.temporal.worker.task-queue=${TEMPORAL_TASK_QUEUE:transfers}
+
+# Cuánto espera una activity la respuesta del servicio por Kafka.
+# Debe ser MENOR que el start-to-close de la activity (10 s en el workflow).
+saga.reply-timeout=${SAGA_REPLY_TIMEOUT:8s}
+
+# -- Kafka (conexion) ---------------------------------------------
+kafka.bootstrap.servers=${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+quarkus.kafka.devservices.enabled=false
+
+# -- Canales de salida: los comandos (los mismos del orquestador propio) --
+mp.messaging.outgoing.transfers-commands.connector=smallrye-kafka
+mp.messaging.outgoing.transfers-commands.topic=transfers.commands
+mp.messaging.outgoing.transfers-commands.value.serializer=io.quarkus.kafka.client.serialization.ObjectMapperSerializer
+mp.messaging.outgoing.accounts-commands.connector=smallrye-kafka
+mp.messaging.outgoing.accounts-commands.topic=accounts.commands
+mp.messaging.outgoing.accounts-commands.value.serializer=io.quarkus.kafka.client.serialization.ObjectMapperSerializer
+
+# -- Canal de entrada: las respuestas --
+# Cada instancia del worker usa su PROPIO grupo (con un uuid) para recibir TODAS las
+# respuestas: la activity que espera puede estar en cualquier instancia. Por eso
+# empieza en "latest": solo le interesa lo que llegue después de arrancar.
+mp.messaging.incoming.saga-replies.connector=smallrye-kafka
+mp.messaging.incoming.saga-replies.topic=saga.replies
+mp.messaging.incoming.saga-replies.group.id=cja-msa-cr-temporal-${quarkus.uuid}
+mp.messaging.incoming.saga-replies.auto.offset.reset=latest
+mp.messaging.incoming.saga-replies.value.deserializer=cja.msa.cr.temporal.contract.SagaReplyDeserializer
+```
+
+El contrato de Kafka es **idéntico** al del orquestador propio. Copia los cuatro
+archivos de su paquete `infrastructure/contract` a `contract` y cambia solo el
+paquete:
+
+```bash title="desde SAGA/"
+mkdir -p cja-msa-cr-temporal/src/main/java/cja/msa/cr/temporal/contract
+for f in SagaCommand SagaReply SagaCommandDeserializer SagaReplyDeserializer; do
+  sed 's/cja\.msa\.cr\.orchestrator\.infrastructure\.contract/cja.msa.cr.temporal.contract/' \
+    cja-msa-cr-orchestrator/src/main/java/cja/msa/cr/orchestrator/infrastructure/contract/$f.java \
+    > cja-msa-cr-temporal/src/main/java/cja/msa/cr/temporal/contract/$f.java
+done
+```
+
+:::info Verifica el bloque A
+Levanta Temporal y abre la interfaz:
+
+```bash
+docker compose --profile temporal up -d
+```
+
+| Qué | Dónde | Esperado |
+|---|---|---|
+| Servidor y UI | `docker compose --profile temporal ps` | `saga-temporal` en `healthy` y `saga-temporal-ui` en `Up` |
+| Temporal UI | http://localhost:8093 | La lista de workflows del namespace `default`, vacía |
+| Proyecto | `./gradlew compileJava` en `cja-msa-cr-temporal` | `BUILD SUCCESSFUL` |
+:::
+
+## Bloque B · El workflow
+
+### Paso 4 · Los tipos de la saga
+
+Cuatro tipos pequeños, sin lógica. `TransferState` es lo que devuelve el
+workflow y lo que responde la consulta: lo mismo que guardaba la tabla
+`transfer_saga` del orquestador propio. `TransferFailures` nombra las fallas de
+**negocio**, que no se reintentan.
+
+Crea el archivo:
+
+```java title="temporal › workflow/TransferStatus.java"
+package cja.msa.cr.temporal.workflow;
+
+/**
+ * Estados de la saga de transferencia (los mismos del orquestador propio, más los de la compensación).
+ *
+ * <p>Aquí NO hay máquina de estados con {@code next()}: el orden de los pasos es el orden de las
+ * líneas del workflow. El estado solo existe para que el cliente pueda consultarlo.
+ */
+public enum TransferStatus {
+    INITIATING_TRANSFER,
+    RESERVING_FUNDS,
+    CREDITING,
+    CONFIRMING_DEBIT,
+    COMPLETING,
+    /** Todos los pasos terminaron. */
+    COMPLETED,
+    /** Un paso falló después de reservar: se están deshaciendo los pasos hechos. */
+    COMPENSATING,
+    /** Compensación terminada: el dinero volvió a la cuenta origen. */
+    COMPENSATED,
+    /** accounts rechazó la reserva: no había nada que deshacer. */
+    FAILED;
+
+    public boolean isFinal() {
+        return this == COMPLETED || this == COMPENSATED || this == FAILED;
+    }
+}
+```
+
+Crea el archivo:
+
+```java title="temporal › workflow/TransferRequest.java"
+package cja.msa.cr.temporal.workflow;
+
+import java.math.BigDecimal;
+
+/**
+ * Entrada del workflow. El {@code transferId} lo genera el cliente (la API) y es también el
+ * id de correlación de los mensajes de Kafka.
+ */
+public record TransferRequest(String transferId, String sourceAccount, String targetAccount, BigDecimal amount) {
+}
+```
+
+Crea el archivo:
+
+```java title="temporal › workflow/TransferState.java"
+package cja.msa.cr.temporal.workflow;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+
+/**
+ * Lo que devuelve el workflow y lo que responde la consulta {@code state()}.
+ * Es el mismo contenido que guardaba la tabla {@code transfer_saga} del orquestador propio.
+ */
+public record TransferState(
+        String transferId,
+        String sourceAccount,
+        String targetAccount,
+        BigDecimal amount,
+        TransferStatus status,
+        Instant createdAt,
+        Instant updatedAt,
+        String reason) {
+
+    public static TransferState start(TransferRequest r, Instant now) {
+        return new TransferState(r.transferId(), r.sourceAccount(), r.targetAccount(), r.amount(),
+                TransferStatus.INITIATING_TRANSFER, now, now, null);
+    }
+
+    public TransferState with(TransferStatus status, Instant now) {
+        return new TransferState(transferId, sourceAccount, targetAccount, amount, status, createdAt, now, reason);
+    }
+
+    public TransferState with(TransferStatus status, Instant now, String reason) {
+        return new TransferState(transferId, sourceAccount, targetAccount, amount, status, createdAt, now, reason);
+    }
+}
+```
+
+Crea el archivo:
+
+```java title="temporal › workflow/TransferFailures.java"
+package cja.msa.cr.temporal.workflow;
+
+/**
+ * Tipos de falla de NEGOCIO. Una activity que lanza un {@code ApplicationFailure} con uno de estos
+ * tipos no se reintenta (reintentar no cambia la respuesta de "sin saldo"): el workflow compensa.
+ */
+public final class TransferFailures {
+
+    /** accounts no pudo reservar (sin saldo o sin cuenta). */
+    public static final String FUNDS_REJECTED = "FundsRejected";
+    /** La red de pagos rechazó el crédito. */
+    public static final String CREDIT_REJECTED = "CreditRejected";
+    /** El cliente canceló la transferencia con la señal {@code cancel}. */
+    public static final String CANCELLED = "TransferCancelled";
+
+    private TransferFailures() {
+    }
+}
+```
+
+### Paso 5 · Los pasos: las activities
+
+Una activity es un paso con efectos de lado. Aquí solo se **declara** cada paso:
+los tres de la saga (T1 reservar, T2 acreditar, T3 confirmar), los dos de
+registro y cierre, y las compensaciones que se usan en la sesión 8.
+
+Crea el archivo:
+
+```java title="temporal › workflow/TransferActivities.java"
+package cja.msa.cr.temporal.workflow;
+
+import io.temporal.activity.ActivityInterface;
+
+import java.math.BigDecimal;
+
+/**
+ * Los pasos de la saga: cada uno tiene efectos de lado (mandan un comando a otro servicio).
+ * Los workflows nunca hacen I/O: lo delegan aquí.
+ *
+ * <p>Son los mismos comandos del contrato Kafka que mandaba el orquestador propio:
+ * T1 {@code reserveFunds}, T2 {@code creditTransfer}, T3 {@code confirmDebit}; y las compensaciones
+ * C1 {@code releaseFunds} y C2 {@code compensateTransfer}.
+ */
+@ActivityInterface
+public interface TransferActivities {
+
+    // ── Pasos (T) ─────────────────────────────────────────────
+    void initiateTransfer(String transferId, String sourceAccount, String targetAccount, BigDecimal amount);
+
+    void reserveFunds(String transferId, String sourceAccount, BigDecimal amount);
+
+    void creditTransfer(String transferId);
+
+    void confirmDebit(String transferId);
+
+    void completeTransfer(String transferId);
+
+    // ── Compensaciones (C): deben ser idempotentes ────────────
+    void releaseFunds(String transferId);
+
+    void compensateTransfer(String transferId);
+
+    /** accounts rechazó la reserva: no hay nada que deshacer, la transferencia termina en FAILED. */
+    void failTransfer(String transferId, String reason);
+}
+```
+
+### Paso 6 · El workflow como contrato
+
+El workflow es una interfaz Java con un método principal, una consulta que lee el
+estado sin tocar la ejecución y una señal para mensajes externos. La consulta se
+usa hoy; la señal, en la sesión 8.
+
+Crea el archivo:
+
+```java title="temporal › workflow/TransferWorkflow.java"
+package cja.msa.cr.temporal.workflow;
+
+import io.temporal.workflow.QueryMethod;
+import io.temporal.workflow.SignalMethod;
+import io.temporal.workflow.WorkflowInterface;
+import io.temporal.workflow.WorkflowMethod;
+
+/**
+ * La saga de transferencia como un contrato Java.
+ *
+ * <ul>
+ * <li>{@code execute}: la saga completa. Temporal garantiza que termina, aunque el proceso se caiga.</li>
+ * <li>{@code state}: consulta el estado sin tocar la ejecución (reemplaza a {@code GET /sagas/{id}} y a la tabla).</li>
+ * <li>{@code cancel}: señal, un mensaje externo que llega con la saga en marcha.</li>
+ * </ul>
+ */
+@WorkflowInterface
+public interface TransferWorkflow {
+
+    @WorkflowMethod
+    TransferState execute(TransferRequest request);
+
+    @QueryMethod
+    TransferState state();
+
+    @SignalMethod
+    void cancel(String reason);
+}
+```
+
+### Paso 7 · El workflow: la saga en un método
+
+Aquí está la idea del día. El orden de los pasos **es el orden de las líneas**.
+La política de las activities se declara una vez: 10 segundos por intento, 3
+intentos con espera creciente, y sin reintento para los rechazos de negocio. La
+hora sale de `Workflow.currentTimeMillis()`, no del sistema, porque el workflow
+debe ser determinista.
+
+Crea el archivo:
+
+```java title="temporal › workflow/TransferWorkflowImpl.java"
+package cja.msa.cr.temporal.workflow;
+
+import io.temporal.activity.ActivityOptions;
+import io.temporal.common.RetryOptions;
+import io.temporal.workflow.Workflow;
+
+import java.time.Duration;
+import java.time.Instant;
+
+/**
+ * ════════════════════════════════════════════════════════════════
+ * LA SAGA COMPLETA, EN UN SOLO MÉTODO
+ * ════════════════════════════════════════════════════════════════
+ * Compárese con el orquestador propio (sesiones 4 a 6): allá la saga eran una tabla, una máquina de
+ * estados, un consumidor de respuestas y un publicador de comandos; el orden de los pasos estaba
+ * repartido entre todos. Aquí el orden es el orden de las líneas, y Temporal pone lo demás:
+ * el estado (historial en el servidor), los reintentos, los timeouts y el reinicio tras una caída.
+ *
+ * <p>REGLA DE ORO: este código debe ser DETERMINISTA, porque Temporal lo vuelve a ejecutar
+ * ("replay") para reconstruir el estado. Nada de {@code Instant.now()}, {@code UUID.randomUUID()},
+ * {@code Thread.sleep}, HTTP, JDBC o Kafka: eso va en una activity. Para el tiempo se usa
+ * {@link Workflow#currentTimeMillis()}.
+ */
+public class TransferWorkflowImpl implements TransferWorkflow {
+
+    // Cómo se ejecuta cada activity: timeout por intento y reintentos con backoff.
+    // Las fallas de NEGOCIO no se reintentan: el workflow las compensa.
+    private final TransferActivities activities = Workflow.newActivityStub(TransferActivities.class,
+            ActivityOptions.newBuilder()
+                    .setStartToCloseTimeout(Duration.ofSeconds(10))
+                    .setRetryOptions(RetryOptions.newBuilder()
+                            .setMaximumAttempts(3)
+                            .setInitialInterval(Duration.ofSeconds(1))
+                            .setBackoffCoefficient(2.0)
+                            .setDoNotRetry(TransferFailures.FUNDS_REJECTED, TransferFailures.CREDIT_REJECTED)
+                            .build())
+                    .build());
+
+    private TransferState state;
+    private String cancelReason;
+
+    @Override
+    public TransferState execute(TransferRequest r) {
+        state = TransferState.start(r, now());
+
+        step(TransferStatus.INITIATING_TRANSFER);
+        activities.initiateTransfer(r.transferId(), r.sourceAccount(), r.targetAccount(), r.amount());
+
+        step(TransferStatus.RESERVING_FUNDS);
+        activities.reserveFunds(r.transferId(), r.sourceAccount(), r.amount());       // T1
+
+        step(TransferStatus.CREDITING);
+        activities.creditTransfer(r.transferId());                                    // T2
+
+        step(TransferStatus.CONFIRMING_DEBIT);
+        activities.confirmDebit(r.transferId());                                      // T3
+
+        step(TransferStatus.COMPLETING);
+        activities.completeTransfer(r.transferId());
+
+        step(TransferStatus.COMPLETED);
+        return state;
+    }
+
+    @Override
+    public TransferState state() {
+        return state;
+    }
+
+    @Override
+    public void cancel(String reason) {
+        this.cancelReason = reason == null ? "cancelled" : reason;
+    }
+
+    // ── Auxiliares ────────────────────────────────────────────
+
+    private void step(TransferStatus status) {
+        state = state.with(status, now());
+    }
+
+    // La hora del workflow: determinista, la misma en cada replay
+    private static Instant now() {
+        return Instant.ofEpochMilli(Workflow.currentTimeMillis());
+    }
+}
+```
+
+:::info Verifica el bloque B
+```bash
+./gradlew compileJava
+```
+
+| Qué | Esperado |
+|---|---|
+| Compilación | `BUILD SUCCESSFUL` |
+| Lectura | `execute` se lee de arriba abajo: registrar, reservar, acreditar, confirmar, cerrar |
+:::
+
+## Bloque C · Las activities y el puente con Kafka
+
+### Paso 8 · Esperar la respuesta de un servicio
+
+Los servicios responden por `saga.replies`, pero una activity es síncrona.
+`SagaReplyBus` **manda el comando y bloquea el hilo** hasta que llega la
+respuesta esperada. El `transferId` es la clave de Kafka y el id de correlación.
+Se registra quién espera **antes** de mandar, para que la respuesta nunca llegue
+antes que la espera.
+
+Crea el archivo:
+
+```java title="temporal › messaging/SagaReplyBus.java"
+package cja.msa.cr.temporal.messaging;
+
+import cja.msa.cr.temporal.contract.SagaCommand;
+import cja.msa.cr.temporal.contract.SagaReply;
+import io.smallrye.reactive.messaging.MutinyEmitter;
+import io.smallrye.reactive.messaging.kafka.api.OutgoingKafkaRecordMetadata;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.eclipse.microprofile.reactive.messaging.Channel;
+import org.eclipse.microprofile.reactive.messaging.Incoming;
+import org.eclipse.microprofile.reactive.messaging.Message;
+import org.jboss.logging.Logger;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * Puente entre una activity (síncrona) y los servicios (comandos y respuestas por Kafka).
+ *
+ * <p>{@link #call} manda el comando y BLOQUEA el hilo de la activity hasta que llega la respuesta
+ * esperada. Bloquear está bien aquí: las activities corren en hilos del worker de Temporal, no en el
+ * event loop. Es lo que reemplaza al consumidor {@code SagaRepliesConsumer} del orquestador propio,
+ * pero sin avanzar ningún estado: solo entrega la respuesta a quien la espera.
+ */
+@ApplicationScoped
+public class SagaReplyBus {
+
+    private static final Logger log = Logger.getLogger(SagaReplyBus.class);
+
+    @Inject
+    @Channel("transfers-commands")
+    MutinyEmitter<SagaCommand> transfersCommands;
+
+    @Inject
+    @Channel("accounts-commands")
+    MutinyEmitter<SagaCommand> accountsCommands;
+
+    @ConfigProperty(name = "saga.reply-timeout")
+    Duration replyTimeout;
+
+    /** Quién espera qué: transferId -> (respuestas que le sirven, futuro que se completa). */
+    private record Waiting(List<Class<? extends SagaReply>> expected, CompletableFuture<SagaReply> future) {
+    }
+
+    private final ConcurrentHashMap<String, Waiting> waiting = new ConcurrentHashMap<>();
+
+    public enum Target { TRANSFERS, ACCOUNTS }
+
+    /**
+     * Manda el comando y espera una de las respuestas indicadas.
+     *
+     * @throws SagaReplyTimeoutException si no llega respuesta a tiempo (Temporal reintenta la activity)
+     */
+    @SafeVarargs
+    public final SagaReply call(Target target, SagaCommand command, Class<? extends SagaReply>... expected) {
+        Waiting w = new Waiting(List.of(expected), new CompletableFuture<>());
+        waiting.put(command.transferId(), w);   // se registra ANTES de mandar: la respuesta nunca llega "antes"
+        try {
+            send(target, command);
+            return w.future().get(replyTimeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            throw new SagaReplyTimeoutException(command, replyTimeout);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted waiting for " + command.getClass().getSimpleName(), e);
+        } catch (ExecutionException e) {
+            throw new IllegalStateException(e.getCause());
+        } finally {
+            waiting.remove(command.transferId(), w);
+        }
+    }
+
+    // Canal de entrada, ligado a saga.replies en application.properties
+    @Incoming("saga-replies")
+    public void onReply(SagaReply reply) {
+        Waiting w = waiting.get(reply.transferId());
+        if (w == null || w.expected().stream().noneMatch(type -> type.isInstance(reply))) {
+            return;   // nadie la espera (otra instancia, un reintento viejo, un tipo desconocido)
+        }
+        log.infof("[KAFKA] <- saga.replies %s (transfer %s)", reply.getClass().getSimpleName(), reply.transferId());
+        w.future().complete(reply);
+    }
+
+    // Clave del mensaje = transferId, el id de correlación (igual que el orquestador propio)
+    private void send(Target target, SagaCommand command) {
+        MutinyEmitter<SagaCommand> emitter = target == Target.TRANSFERS ? transfersCommands : accountsCommands;
+        log.infof("[KAFKA] -> %s %s (transfer %s)", target == Target.TRANSFERS ? "transfers.commands" : "accounts.commands",
+                command.getClass().getSimpleName(), command.transferId());
+        emitter.sendMessageAndAwait(Message.of(command)
+                .addMetadata(OutgoingKafkaRecordMetadata.<String>builder().withKey(command.transferId()).build()));
+    }
+}
+```
+
+### Paso 9 · El timeout de la respuesta
+
+Si el servicio no responde, la activity falla con una excepción **técnica**:
+Temporal la reintenta. Es distinta de un rechazo de negocio, que no se reintenta.
+
+Crea el archivo:
+
+```java title="temporal › messaging/SagaReplyTimeoutException.java"
+package cja.msa.cr.temporal.messaging;
+
+import cja.msa.cr.temporal.contract.SagaCommand;
+
+import java.time.Duration;
+
+/**
+ * El servicio no respondió a tiempo. Es una falla técnica: la activity se reintenta
+ * (a diferencia de un rechazo de negocio, que compensa).
+ */
+public class SagaReplyTimeoutException extends RuntimeException {
+
+    public SagaReplyTimeoutException(SagaCommand command, Duration timeout) {
+        super("No reply to " + command.getClass().getSimpleName() + " for transfer "
+                + command.transferId() + " in " + timeout);
+    }
+}
+```
+
+### Paso 10 · Las activities
+
+Cada activity manda el comando del contrato de siempre y espera su respuesta. Un
+`FundsRejected` o un `CreditRejected` es una respuesta negativa del servicio, no
+una falla técnica: se convierte en un `ApplicationFailure` **no reintentable**.
+Las activities admiten inyección CDI; los workflows no.
+
+Crea el archivo:
+
+```java title="temporal › activity/TransferActivitiesImpl.java"
+package cja.msa.cr.temporal.activity;
+
+import cja.msa.cr.temporal.contract.SagaCommand;
+import cja.msa.cr.temporal.contract.SagaReply;
+import cja.msa.cr.temporal.messaging.SagaReplyBus;
+import cja.msa.cr.temporal.messaging.SagaReplyBus.Target;
+import cja.msa.cr.temporal.workflow.TransferActivities;
+import cja.msa.cr.temporal.workflow.TransferFailures;
+import io.temporal.failure.ApplicationFailure;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+
+import java.math.BigDecimal;
+import java.util.UUID;
+
+/**
+ * Las activities: aquí SÍ se hace I/O. Cada una manda el comando del contrato de siempre al servicio
+ * dueño del paso y espera su respuesta. Equivalen a {@code KafkaSagaCommandPublisher} del
+ * orquestador propio, con la diferencia de que la espera de la respuesta ya no la programamos como
+ * una máquina de estados: es una línea.
+ *
+ * <p>Las activities admiten inyección CDI (los workflows no, para no romper el replay).
+ */
+@ApplicationScoped
+public class TransferActivitiesImpl implements TransferActivities {
+
+    @Inject
+    SagaReplyBus bus;
+
+    @Override
+    public void initiateTransfer(String transferId, String sourceAccount, String targetAccount, BigDecimal amount) {
+        bus.call(Target.TRANSFERS,
+                new SagaCommand.InitiateTransfer(messageId(), transferId, sourceAccount, targetAccount, amount),
+                SagaReply.TransferInitiated.class);
+    }
+
+    @Override
+    public void reserveFunds(String transferId, String sourceAccount, BigDecimal amount) {
+        SagaReply reply = bus.call(Target.ACCOUNTS,
+                new SagaCommand.ReserveFunds(messageId(), transferId, sourceAccount, amount),
+                SagaReply.FundsReserved.class, SagaReply.FundsRejected.class);
+        // Un rechazo de negocio NO se reintenta: el workflow lo trata (FAILED)
+        if (reply instanceof SagaReply.FundsRejected) {
+            throw ApplicationFailure.newNonRetryableFailure("Funds rejected", TransferFailures.FUNDS_REJECTED);
+        }
+    }
+
+    @Override
+    public void creditTransfer(String transferId) {
+        SagaReply reply = bus.call(Target.TRANSFERS,
+                new SagaCommand.CreditTransfer(messageId(), transferId),
+                SagaReply.TransferCredited.class, SagaReply.CreditRejected.class);
+        // La red de pagos rechazó (422): hay que compensar, reintentar no sirve
+        if (reply instanceof SagaReply.CreditRejected) {
+            throw ApplicationFailure.newNonRetryableFailure("Credit rejected by the payment network",
+                    TransferFailures.CREDIT_REJECTED);
+        }
+    }
+
+    @Override
+    public void confirmDebit(String transferId) {
+        bus.call(Target.ACCOUNTS, new SagaCommand.ConfirmDebit(messageId(), transferId),
+                SagaReply.DebitConfirmed.class);
+    }
+
+    @Override
+    public void completeTransfer(String transferId) {
+        bus.call(Target.TRANSFERS, new SagaCommand.CompleteTransfer(messageId(), transferId),
+                SagaReply.TransferCompleted.class);
+    }
+
+    @Override
+    public void releaseFunds(String transferId) {
+        bus.call(Target.ACCOUNTS, new SagaCommand.ReleaseFunds(messageId(), transferId),
+                SagaReply.FundsReleased.class);
+    }
+
+    @Override
+    public void compensateTransfer(String transferId) {
+        bus.call(Target.TRANSFERS, new SagaCommand.CompensateTransfer(messageId(), transferId),
+                SagaReply.TransferCompensated.class);
+    }
+
+    @Override
+    public void failTransfer(String transferId, String reason) {
+        bus.call(Target.TRANSFERS, new SagaCommand.FailTransfer(messageId(), transferId, reason),
+                SagaReply.TransferFailed.class);
+    }
+
+    private static String messageId() {
+        return UUID.randomUUID().toString();
+    }
+}
+```
+
+:::info Verifica el bloque C
+Arranca el servicio:
+
+```bash
+./gradlew quarkusDev
+```
+
+| Qué | Dónde | Esperado |
+|---|---|---|
+| Arranque | Log del servicio | `cja-msa-cr-temporal ... started` en `http://localhost:8083` |
+| Salud | http://localhost:8083/q/health | `UP`, con un chequeo `Temporal` y los canales `saga-replies`, `accounts-commands` y `transfers-commands` en `[OK]` |
+
+Un aviso `Worker Build Id using UUID fallback because Git commit not found` es
+normal: el proyecto no está en un repositorio git.
+:::
+
+## Bloque D · La API
+
+### Paso 11 · El cuerpo de la petición
+
+El mismo cuerpo que el `POST /transfers` del orquestador propio.
+
+Crea el archivo:
+
+```java title="temporal › api/TransferRequestDto.java"
+package cja.msa.cr.temporal.api;
+
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+
+import java.math.BigDecimal;
+
+/**
+ * Cuerpo de {@code POST /transfers}: el mismo del orquestador propio.
+ */
+public record TransferRequestDto(
+        @NotBlank String sourceAccount,
+        @NotBlank String targetAccount,
+        @NotNull @DecimalMin(value = "0.01") BigDecimal amount) {
+}
+```
+
+### Paso 12 · El cliente de Temporal
+
+`TransferResource` no ejecuta pasos: arranca el workflow y espera su resultado.
+Responde `200` con el estado final, o `202` si a los 30 segundos no terminó, igual
+que el orquestador propio. El `workflowId` (`transfer-` más el `transferId`) es
+la clave de idempotencia: arrancar dos veces el mismo id no crea dos sagas.
+`GET /transfers/{id}` es una consulta, y un id desconocido da `404`.
+
+Crea el archivo:
+
+```java title="temporal › api/TransferResource.java"
+package cja.msa.cr.temporal.api;
+
+import cja.msa.cr.temporal.workflow.TransferRequest;
+import cja.msa.cr.temporal.workflow.TransferState;
+import cja.msa.cr.temporal.workflow.TransferWorkflow;
+import io.temporal.client.WorkflowClient;
+import io.temporal.client.WorkflowOptions;
+import io.temporal.client.WorkflowStub;
+import jakarta.inject.Inject;
+import jakarta.validation.Valid;
+import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.eclipse.microprofile.openapi.annotations.Operation;
+import org.eclipse.microprofile.openapi.annotations.tags.Tag;
+
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * El cliente de Temporal: arranca la saga y la consulta. No ejecuta pasos.
+ *
+ * <p>Mismo contrato que el orquestador propio ({@code POST /transfers}): responde 200 con el estado
+ * final, o 202 si a los 30 s la saga no terminó. Código bloqueante y simple: Quarkus REST corre
+ * estos métodos en un hilo de trabajo.
+ */
+@Path("/transfers")
+@Tag(name = "Transfers", description = "Entry point of the Temporal transfer saga")
+@Consumes(MediaType.APPLICATION_JSON)
+@Produces(MediaType.APPLICATION_JSON)
+public class TransferResource {
+
+    @Inject
+    WorkflowClient temporal;
+
+    @ConfigProperty(name = "quarkus.temporal.worker.task-queue")
+    String taskQueue;
+
+    @POST
+    @Operation(summary = "Starts the transfer saga in Temporal and waits for its end (200), or 202 after 30 s")
+    public Response start(@Valid TransferRequestDto dto) {
+        // El workflowId ES la clave de idempotencia: dos starts con el mismo id no crean dos sagas
+        String transferId = UUID.randomUUID().toString();
+        TransferWorkflow workflow = stub(transferId, true);
+
+        WorkflowClient.start(workflow::execute,
+                new TransferRequest(transferId, dto.sourceAccount(), dto.targetAccount(), dto.amount()));
+
+        try {
+            TransferState end = WorkflowStub.fromTyped(workflow).getResult(30, TimeUnit.SECONDS, TransferState.class);
+            return Response.ok(end).build();
+        } catch (TimeoutException e) {
+            return Response.accepted(stub(transferId, false).state()).build();
+        }
+    }
+
+    @GET
+    @Path("/{id}")
+    @Operation(summary = "Current state of a transfer (a Temporal query)")
+    public TransferState get(@PathParam("id") String id) {
+        return stub(id, false).state();
+    }
+
+    // Stub nuevo (con opciones) para arrancar; stub de un workflow existente para consultar o señalar
+    private TransferWorkflow stub(String transferId, boolean isNew) {
+        String workflowId = "transfer-" + transferId;
+        return isNew
+                ? temporal.newWorkflowStub(TransferWorkflow.class,
+                        WorkflowOptions.newBuilder().setWorkflowId(workflowId).setTaskQueue(taskQueue).build())
+                : temporal.newWorkflowStub(TransferWorkflow.class, workflowId);
+    }
+}
+```
+
+Crea el archivo:
+
+```java title="temporal › api/TemporalExceptionMapper.java"
+package cja.msa.cr.temporal.api;
+
+import io.temporal.client.WorkflowNotFoundException;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.ext.ExceptionMapper;
+import jakarta.ws.rs.ext.Provider;
+
+import java.util.Map;
+
+/**
+ * Un id que Temporal no conoce es un 404 (el equivalente de {@code SagaNotFoundException}).
+ */
+@Provider
+public class TemporalExceptionMapper implements ExceptionMapper<WorkflowNotFoundException> {
+
+    @Override
+    public Response toResponse(WorkflowNotFoundException e) {
+        return Response.status(Response.Status.NOT_FOUND).type(MediaType.APPLICATION_JSON)
+                .entity(Map.of("code", "SAGA_NOT_FOUND", "message", "Transfer not found")).build();
+    }
+}
+```
+
+:::info Verifica el bloque D
+Con `accounts` y `transfers` en `QUARKUS_PROFILE=orchestration` y `red-pagos` arriba:
+
+```http
+POST http://localhost:8083/transfers
+Content-Type: application/json
+
+{"sourceAccount": "001-0001", "targetAccount": "002-1234567890", "amount": 100.00}
+```
+
+Responde `200`:
+
+```json
+{
+  "transferId": "dec9ddf5-6453-4803-8ddc-a83784f82638",
+  "sourceAccount": "001-0001",
+  "targetAccount": "002-1234567890",
+  "amount": 100.00,
+  "status": "COMPLETED",
+  "createdAt": "2026-12-13T20:33:07.962Z",
+  "updatedAt": "2026-12-13T20:33:13.739Z",
+  "reason": null
+}
+```
+
+En el log del servicio se ven las cinco parejas `[KAFKA] ->` y `[KAFKA] <-`, y en
+la Temporal UI el workflow `transfer-<transferId>` muestra cada activity con su
+resultado.
+:::
+
+## Verificación final
+
+| Qué | Dónde | Esperado |
+|---|---|---|
+| Camino feliz | `POST /transfers` con `002-1234567890` | `200` con `COMPLETED` |
+| Saldo | `GET /accounts/001-0001` | Disponible `900.00` tras transferir `100.00`; reservado `0.00` |
+| Historia de la saga | Temporal UI, workflow `transfer-<transferId>` | Cinco activities completadas, con su duración |
+| Consulta | `GET /transfers/{transferId}` | `200` con el mismo estado, también con la saga ya terminada |
+| Saga que no existe | `GET /transfers/does-not-exist` | `404` con `SAGA_NOT_FOUND` |
+| Cuerpo inválido | `POST /transfers` con `sourceAccount` vacío y `amount` negativo | `400` con las violaciones |
+
+## Lo que todavía falta
+
+Pide ahora una transferencia a `FAIL-002-1234567890`: la red rechaza el crédito,
+la activity lanza un fallo no reintentable y el workflow termina fallido. **Nadie
+libera la reserva**: el dinero queda tomado en `accounts`. Los pasos ya están
+declarados como activities, pero el workflow todavía no sabe deshacerlos.
+
+| Problema que se ve hoy | Lo resuelve |
+|---|---|
+| Un rechazo deja la reserva tomada | Sesión 8: `Saga` con compensaciones en orden inverso |
+| No se puede cancelar una saga en marcha | Sesión 8: la señal `cancel` |
+| El workflow no tiene pruebas | Sesión 8: `TestWorkflowEnvironment`, sin infraestructura |
+
+## Si algo falla
+
+| Síntoma | Causa probable | Solución |
+|---|---|---|
+| El servicio no arranca: puerto `8083` ocupado | El orquestador propio sigue corriendo | Detenlo: ambos usan el `8083` |
+| El `POST` responde `COMPENSATED` o falla con `SagaReplyTimeoutException` en el primer paso | `transfers` o `accounts` no atienden: sin el perfil `orchestration`, o atascados con mensajes viejos de Kafka | Arráncalos con `QUARKUS_PROFILE=orchestration`; si siguen atascados, `docker compose --profile temporal down -v` y vuelve a levantar todo |
+| El primer `POST` tarda unos segundos | Kafka asigna las particiones al consumidor que acaba de arrancar | Nada que hacer: los pasos siguientes tardan milisegundos |
+| `Connection refused` a `localhost:7233` | Temporal no está levantado | `docker compose --profile temporal up -d` en `saga-infra` |
+| El workflow no avanza y la UI muestra la tarea pendiente | El nombre de la task queue del worker no coincide | `TEMPORAL_TASK_QUEUE` debe ser `transfers` |

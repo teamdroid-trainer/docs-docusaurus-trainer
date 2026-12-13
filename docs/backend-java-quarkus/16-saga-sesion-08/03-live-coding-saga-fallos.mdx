@@ -1,0 +1,725 @@
+---
+id: s08-live-coding-saga-fallos
+title: "3. Live coding: compensación, cancelación y pruebas"
+sidebar_label: "3. Live coding"
+description: "Guía paso a paso de la sesión 8: 5 pasos para que el workflow deshaga con Saga en orden inverso, se pueda cancelar con una señal y la saga se pruebe en memoria con TestWorkflowEnvironment."
+---
+
+# Live coding: compensación, cancelación y pruebas
+
+Al final de la sesión 7 un rechazo dejaba el workflow fallido y la reserva
+tomada. Hoy el workflow sabe volver atrás:
+
+1. Antes de cada paso se registra su compensación en una `Saga`.
+2. La red rechaza el crédito (`FAIL-`): `transfers` responde `CreditRejected`.
+3. El workflow llama a `saga.compensate()`: se ejecutan `releaseFunds` y luego
+   `compensateTransfer`, en orden inverso al registro. La transferencia queda
+   `COMPENSATED`.
+4. Sin saldo, `accounts` responde `FundsRejected`: no se reservó nada, así que no
+   hay nada que deshacer y la transferencia queda `FAILED`.
+
+Después se agrega la **señal** `cancel`, que pide deshacer una saga en marcha, y
+se prueba toda la saga **en memoria**, sin Kafka ni PostgreSQL.
+
+Las activities de compensación ya están declaradas e implementadas desde la
+sesión 7. Los 5 pasos se agrupan en tres bloques, y cada bloque termina con algo
+que se puede verificar.
+
+<ArchifyDiagram id="saga-sesion-08/02-compensacion-saga.sequence" minHeight={780} />
+
+| Bloque | Pasos | Qué se construye | Resultado visible |
+|---|---|---|---|
+| A | 1-2 | `Saga`, el registro de compensaciones y el `catch` que decide | `COMPENSATED` con `FAIL-` y `FAILED` sin saldo |
+| B | 3-4 | La cancelación: el punto seguro en el workflow y el endpoint | Una saga cancelada termina `COMPENSATED` |
+| C | 5 | Las pruebas del workflow | `./gradlew test`: siete pruebas en verde |
+
+:::warning Requisito: los servicios de la sesión 5
+Las compensaciones mandan `ReleaseFunds` y `CompensateTransfer`, y los rechazos
+llegan como `FundsRejected` y `CreditRejected`. `accounts` y `transfers` deben
+estar como al final de la [sesión 5](../saga-sesion-05/s05-compensacion-robustez-auditoria).
+:::
+
+## Bloque A · Deshacer con `Saga`
+
+### Paso 1 · Registrar las compensaciones y decidir
+
+Tres ideas en el mismo método. Las compensaciones se registran **antes** del paso:
+si el paso llega a ejecutarse pero su respuesta se pierde, igual se compensa
+(por eso son idempotentes). `compensateTransfer` se registra antes que
+`releaseFunds` porque `Saga` ejecuta del último registro al primero: primero se
+libera la reserva y después se cierra la transferencia. Y el `catch` distingue
+el rechazo de la reserva (no hay nada que deshacer) de cualquier otra falla.
+
+Agrega las líneas resaltadas; el bloque muestra el archivo completo:
+
+```java title="temporal › workflow/TransferWorkflowImpl.java · versión del paso 1" {5-7,49-51,53-57,59-62,64-65,67-68,70-88,111-120}
+package cja.msa.cr.temporal.workflow;
+
+import io.temporal.activity.ActivityOptions;
+import io.temporal.common.RetryOptions;
+import io.temporal.failure.ApplicationFailure;
+import io.temporal.failure.TemporalFailure;
+import io.temporal.workflow.Saga;
+import io.temporal.workflow.Workflow;
+
+import java.time.Duration;
+import java.time.Instant;
+
+/**
+ * ════════════════════════════════════════════════════════════════
+ * LA SAGA COMPLETA, EN UN SOLO MÉTODO
+ * ════════════════════════════════════════════════════════════════
+ * Compárese con el orquestador propio (sesiones 4 a 6): allá la saga eran una tabla, una máquina de
+ * estados, un consumidor de respuestas y un publicador de comandos; el orden de los pasos estaba
+ * repartido entre todos. Aquí el orden es el orden de las líneas, y Temporal pone lo demás:
+ * el estado (historial en el servidor), los reintentos, los timeouts y el reinicio tras una caída.
+ *
+ * <p>REGLA DE ORO: este código debe ser DETERMINISTA, porque Temporal lo vuelve a ejecutar
+ * ("replay") para reconstruir el estado. Nada de {@code Instant.now()}, {@code UUID.randomUUID()},
+ * {@code Thread.sleep}, HTTP, JDBC o Kafka: eso va en una activity. Para el tiempo se usa
+ * {@link Workflow#currentTimeMillis()}.
+ */
+public class TransferWorkflowImpl implements TransferWorkflow {
+
+    // Cómo se ejecuta cada activity: timeout por intento y reintentos con backoff.
+    // Las fallas de NEGOCIO no se reintentan: el workflow las compensa.
+    private final TransferActivities activities = Workflow.newActivityStub(TransferActivities.class,
+            ActivityOptions.newBuilder()
+                    .setStartToCloseTimeout(Duration.ofSeconds(10))
+                    .setRetryOptions(RetryOptions.newBuilder()
+                            .setMaximumAttempts(3)
+                            .setInitialInterval(Duration.ofSeconds(1))
+                            .setBackoffCoefficient(2.0)
+                            .setDoNotRetry(TransferFailures.FUNDS_REJECTED, TransferFailures.CREDIT_REJECTED)
+                            .build())
+                    .build());
+
+    private TransferState state;
+    private String cancelReason;
+
+    @Override
+    public TransferState execute(TransferRequest r) {
+        state = TransferState.start(r, now());
+
+        // Compensaciones en el orden INVERSO al que se registraron. Compensación secuencial:
+        // primero se libera la reserva (C1) y después se cierra la transferencia (C2).
+        Saga saga = new Saga(new Saga.Options.Builder().setParallelCompensation(false).build());
+
+        try {
+            // Registrar la compensación ANTES del paso: si el paso llega a ejecutarse pero la
+            // respuesta se pierde (timeout), igual se compensa. Por eso C1 y C2 son idempotentes.
+            step(TransferStatus.INITIATING_TRANSFER);
+            activities.initiateTransfer(r.transferId(), r.sourceAccount(), r.targetAccount(), r.amount());
+
+            saga.addCompensation(activities::compensateTransfer, r.transferId());   // C2 (corre de última)
+            saga.addCompensation(activities::releaseFunds, r.transferId());         // C1 (corre primero)
+            step(TransferStatus.RESERVING_FUNDS);
+            activities.reserveFunds(r.transferId(), r.sourceAccount(), r.amount()); // T1
+
+            step(TransferStatus.CREDITING);
+            activities.creditTransfer(r.transferId());                              // T2
+
+            step(TransferStatus.CONFIRMING_DEBIT);
+            activities.confirmDebit(r.transferId());                                // T3
+
+            step(TransferStatus.COMPLETING);
+            activities.completeTransfer(r.transferId());
+
+            step(TransferStatus.COMPLETED);
+            return state;
+
+        } catch (TemporalFailure e) {
+            // accounts rechazó la reserva: no se reservó nada, no hay qué deshacer
+            if (TransferFailures.FUNDS_REJECTED.equals(failureType(e))) {
+                activities.failTransfer(r.transferId(), "Funds rejected by accounts");
+                state = state.with(TransferStatus.FAILED, now(), "Funds rejected by accounts");
+                return state;
+            }
+            // Cualquier otra falla: deshacer lo hecho, en orden inverso
+            state = state.with(TransferStatus.COMPENSATING, now(), failureType(e));
+            saga.compensate();
+            state = state.with(TransferStatus.COMPENSATED, now(), failureType(e));
+            return state;
+        }
+    }
+
+    @Override
+    public TransferState state() {
+        return state;
+    }
+
+    @Override
+    public void cancel(String reason) {
+        this.cancelReason = reason == null ? "cancelled" : reason;
+    }
+
+    // ── Auxiliares ────────────────────────────────────────────
+
+    private void step(TransferStatus status) {
+        state = state.with(status, now());
+    }
+
+    // La hora del workflow: determinista, la misma en cada replay
+    private static Instant now() {
+        return Instant.ofEpochMilli(Workflow.currentTimeMillis());
+    }
+
+    // El tipo de la falla de negocio, esté envuelta en un ActivityFailure o sea la propia
+    private static String failureType(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof ApplicationFailure af) {
+                return af.getType();
+            }
+        }
+        return e.getClass().getSimpleName();
+    }
+}
+```
+
+### Paso 2 · Qué falla compensa y cuál no
+
+No hay código nuevo: es lo que el paso 1 ya decide. Repásalo con la tabla antes de
+verificar.
+
+| Falla | En qué paso | Qué hace el workflow | Estado final |
+|---|---|---|---|
+| `FundsRejected` | `reserveFunds` | `failTransfer` y listo | `FAILED` |
+| `CreditRejected` | `creditTransfer` | `saga.compensate()` | `COMPENSATED` |
+| Timeout agotado (3 intentos) | Cualquiera | `saga.compensate()` | `COMPENSATED` |
+
+:::info Verifica el bloque A
+Con los servicios de la sesión 5 arriba, una red que rechaza:
+
+```http
+POST http://localhost:8083/transfers
+Content-Type: application/json
+
+{"sourceAccount": "001-0001", "targetAccount": "FAIL-002-1234567890", "amount": 50.00}
+```
+
+| Qué | Dónde | Esperado |
+|---|---|---|
+| Crédito rechazado | `POST /transfers` | `200` con `COMPENSATED` |
+| Reserva devuelta | `GET /accounts/001-0001` | Reservado `0.00` |
+| Sin saldo (`001-0003`, `500.00`) | `POST /transfers` | `200` con `FAILED`; `001-0003` sigue en `50.00` |
+| Orden inverso | Temporal UI, workflow de la saga compensada | `releaseFunds` antes que `compensateTransfer` |
+:::
+
+## Bloque B · Cancelar una saga en marcha
+
+### Paso 3 · La señal y su punto seguro
+
+La señal `cancel` ya existe en la interfaz y **solo guarda el motivo**. El workflow
+la convierte en falla en un punto seguro: después de reservar, antes de acreditar.
+De ahí en adelante la compensación es la misma de siempre.
+
+Agrega las líneas resaltadas; el bloque muestra el archivo completo:
+
+```java title="temporal › workflow/TransferWorkflowImpl.java" {64-65,109-115}
+package cja.msa.cr.temporal.workflow;
+
+import io.temporal.activity.ActivityOptions;
+import io.temporal.common.RetryOptions;
+import io.temporal.failure.ApplicationFailure;
+import io.temporal.failure.TemporalFailure;
+import io.temporal.workflow.Saga;
+import io.temporal.workflow.Workflow;
+
+import java.time.Duration;
+import java.time.Instant;
+
+/**
+ * ════════════════════════════════════════════════════════════════
+ * LA SAGA COMPLETA, EN UN SOLO MÉTODO
+ * ════════════════════════════════════════════════════════════════
+ * Compárese con el orquestador propio (sesiones 4 a 6): allá la saga eran una tabla, una máquina de
+ * estados, un consumidor de respuestas y un publicador de comandos; el orden de los pasos estaba
+ * repartido entre todos. Aquí el orden es el orden de las líneas, y Temporal pone lo demás:
+ * el estado (historial en el servidor), los reintentos, los timeouts y el reinicio tras una caída.
+ *
+ * <p>REGLA DE ORO: este código debe ser DETERMINISTA, porque Temporal lo vuelve a ejecutar
+ * ("replay") para reconstruir el estado. Nada de {@code Instant.now()}, {@code UUID.randomUUID()},
+ * {@code Thread.sleep}, HTTP, JDBC o Kafka: eso va en una activity. Para el tiempo se usa
+ * {@link Workflow#currentTimeMillis()}.
+ */
+public class TransferWorkflowImpl implements TransferWorkflow {
+
+    // Cómo se ejecuta cada activity: timeout por intento y reintentos con backoff.
+    // Las fallas de NEGOCIO no se reintentan: el workflow las compensa.
+    private final TransferActivities activities = Workflow.newActivityStub(TransferActivities.class,
+            ActivityOptions.newBuilder()
+                    .setStartToCloseTimeout(Duration.ofSeconds(10))
+                    .setRetryOptions(RetryOptions.newBuilder()
+                            .setMaximumAttempts(3)
+                            .setInitialInterval(Duration.ofSeconds(1))
+                            .setBackoffCoefficient(2.0)
+                            .setDoNotRetry(TransferFailures.FUNDS_REJECTED, TransferFailures.CREDIT_REJECTED)
+                            .build())
+                    .build());
+
+    private TransferState state;
+    private String cancelReason;
+
+    @Override
+    public TransferState execute(TransferRequest r) {
+        state = TransferState.start(r, now());
+
+        // Compensaciones en el orden INVERSO al que se registraron. Compensación secuencial:
+        // primero se libera la reserva (C1) y después se cierra la transferencia (C2).
+        Saga saga = new Saga(new Saga.Options.Builder().setParallelCompensation(false).build());
+
+        try {
+            // Registrar la compensación ANTES del paso: si el paso llega a ejecutarse pero la
+            // respuesta se pierde (timeout), igual se compensa. Por eso C1 y C2 son idempotentes.
+            step(TransferStatus.INITIATING_TRANSFER);
+            activities.initiateTransfer(r.transferId(), r.sourceAccount(), r.targetAccount(), r.amount());
+
+            saga.addCompensation(activities::compensateTransfer, r.transferId());   // C2 (corre de última)
+            saga.addCompensation(activities::releaseFunds, r.transferId());         // C1 (corre primero)
+            step(TransferStatus.RESERVING_FUNDS);
+            activities.reserveFunds(r.transferId(), r.sourceAccount(), r.amount()); // T1
+
+            failIfCancelled();   // la señal puede haber llegado mientras se reservaba
+
+            step(TransferStatus.CREDITING);
+            activities.creditTransfer(r.transferId());                              // T2
+
+            step(TransferStatus.CONFIRMING_DEBIT);
+            activities.confirmDebit(r.transferId());                                // T3
+
+            step(TransferStatus.COMPLETING);
+            activities.completeTransfer(r.transferId());
+
+            step(TransferStatus.COMPLETED);
+            return state;
+
+        } catch (TemporalFailure e) {
+            // accounts rechazó la reserva: no se reservó nada, no hay qué deshacer
+            if (TransferFailures.FUNDS_REJECTED.equals(failureType(e))) {
+                activities.failTransfer(r.transferId(), "Funds rejected by accounts");
+                state = state.with(TransferStatus.FAILED, now(), "Funds rejected by accounts");
+                return state;
+            }
+            // Cualquier otra falla: deshacer lo hecho, en orden inverso
+            state = state.with(TransferStatus.COMPENSATING, now(), failureType(e));
+            saga.compensate();
+            state = state.with(TransferStatus.COMPENSATED, now(), failureType(e));
+            return state;
+        }
+    }
+
+    @Override
+    public TransferState state() {
+        return state;
+    }
+
+    @Override
+    public void cancel(String reason) {
+        this.cancelReason = reason == null ? "cancelled" : reason;
+    }
+
+    // ── Auxiliares ────────────────────────────────────────────
+
+    private void step(TransferStatus status) {
+        state = state.with(status, now());
+    }
+
+    // La señal solo guarda el motivo; aquí, en un punto seguro de la saga, se convierte en falla
+    private void failIfCancelled() {
+        if (cancelReason != null) {
+            throw ApplicationFailure.newNonRetryableFailure(cancelReason, TransferFailures.CANCELLED);
+        }
+    }
+
+    // La hora del workflow: determinista, la misma en cada replay
+    private static Instant now() {
+        return Instant.ofEpochMilli(Workflow.currentTimeMillis());
+    }
+
+    // El tipo de la falla de negocio, esté envuelta en un ActivityFailure o sea la propia
+    private static String failureType(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof ApplicationFailure af) {
+                return af.getType();
+            }
+        }
+        return e.getClass().getSimpleName();
+    }
+}
+```
+
+### Paso 4 · El endpoint de cancelación
+
+`POST /transfers/{id}/cancellation` envía la señal al workflow. Responde `202`: la
+cancelación es una petición, y la saga decide en su punto seguro.
+
+Agrega las líneas resaltadas; el bloque muestra el archivo completo:
+
+```java title="temporal › api/TransferResource.java" {71-78}
+package cja.msa.cr.temporal.api;
+
+import cja.msa.cr.temporal.workflow.TransferRequest;
+import cja.msa.cr.temporal.workflow.TransferState;
+import cja.msa.cr.temporal.workflow.TransferWorkflow;
+import io.temporal.client.WorkflowClient;
+import io.temporal.client.WorkflowOptions;
+import io.temporal.client.WorkflowStub;
+import jakarta.inject.Inject;
+import jakarta.validation.Valid;
+import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.eclipse.microprofile.openapi.annotations.Operation;
+import org.eclipse.microprofile.openapi.annotations.tags.Tag;
+
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * El cliente de Temporal: arranca la saga y la consulta. No ejecuta pasos.
+ *
+ * <p>Mismo contrato que el orquestador propio ({@code POST /transfers}): responde 200 con el estado
+ * final, o 202 si a los 30 s la saga no terminó. Código bloqueante y simple: Quarkus REST corre
+ * estos métodos en un hilo de trabajo.
+ */
+@Path("/transfers")
+@Tag(name = "Transfers", description = "Entry point of the Temporal transfer saga")
+@Consumes(MediaType.APPLICATION_JSON)
+@Produces(MediaType.APPLICATION_JSON)
+public class TransferResource {
+
+    @Inject
+    WorkflowClient temporal;
+
+    @ConfigProperty(name = "quarkus.temporal.worker.task-queue")
+    String taskQueue;
+
+    @POST
+    @Operation(summary = "Starts the transfer saga in Temporal and waits for its end (200), or 202 after 30 s")
+    public Response start(@Valid TransferRequestDto dto) {
+        // El workflowId ES la clave de idempotencia: dos starts con el mismo id no crean dos sagas
+        String transferId = UUID.randomUUID().toString();
+        TransferWorkflow workflow = stub(transferId, true);
+
+        WorkflowClient.start(workflow::execute,
+                new TransferRequest(transferId, dto.sourceAccount(), dto.targetAccount(), dto.amount()));
+
+        try {
+            TransferState end = WorkflowStub.fromTyped(workflow).getResult(30, TimeUnit.SECONDS, TransferState.class);
+            return Response.ok(end).build();
+        } catch (TimeoutException e) {
+            return Response.accepted(stub(transferId, false).state()).build();
+        }
+    }
+
+    @GET
+    @Path("/{id}")
+    @Operation(summary = "Current state of a transfer (a Temporal query)")
+    public TransferState get(@PathParam("id") String id) {
+        return stub(id, false).state();
+    }
+
+    @POST
+    @Path("/{id}/cancellation")
+    @Operation(summary = "Cancels a transfer in progress (a Temporal signal): it is compensated")
+    public Response cancel(@PathParam("id") String id, String reason) {
+        stub(id, false).cancel(reason == null || reason.isBlank() ? "cancelled by the client" : reason);
+        return Response.accepted().build();
+    }
+
+    // Stub nuevo (con opciones) para arrancar; stub de un workflow existente para consultar o señalar
+    private TransferWorkflow stub(String transferId, boolean isNew) {
+        String workflowId = "transfer-" + transferId;
+        return isNew
+                ? temporal.newWorkflowStub(TransferWorkflow.class,
+                        WorkflowOptions.newBuilder().setWorkflowId(workflowId).setTaskQueue(taskQueue).build())
+                : temporal.newWorkflowStub(TransferWorkflow.class, workflowId);
+    }
+}
+```
+
+:::info Verifica el bloque B
+Cancela una saga mientras corre (con una red lenta, `SLOW-`, hay tiempo de sobra):
+
+```http
+POST http://localhost:8083/transfers/{transferId}/cancellation
+Content-Type: application/json
+
+changed my mind
+```
+
+| Qué | Dónde | Esperado |
+|---|---|---|
+| Cancelación | `POST /transfers/{id}/cancellation` | `202` |
+| Estado | `GET /transfers/{id}` | `COMPENSATED`, con `reason` `TransferCancelled` |
+| Saga ya terminada | `POST /transfers/{id}/cancellation` sobre una `COMPLETED` | `404`: Temporal ya no tiene una ejecución en curso |
+:::
+
+## Bloque C · Probar la saga sin infraestructura
+
+### Paso 5 · Las pruebas del workflow
+
+`TestWorkflowEnvironment` ejecuta el workflow **en memoria y con tiempo simulado**.
+Las activities son dobles que anotan lo que les pidieron y fallan cuando la prueba
+lo indica: no hay Kafka, PostgreSQL ni servidor de Temporal. Cada escenario de la
+sesión es una prueba.
+
+Crea el archivo:
+
+```java title="temporal › src/test/java/cja/msa/cr/temporal/TransferWorkflowTest.java"
+package cja.msa.cr.temporal;
+
+import cja.msa.cr.temporal.workflow.TransferActivities;
+import cja.msa.cr.temporal.workflow.TransferFailures;
+import cja.msa.cr.temporal.workflow.TransferRequest;
+import cja.msa.cr.temporal.workflow.TransferState;
+import cja.msa.cr.temporal.workflow.TransferStatus;
+import cja.msa.cr.temporal.workflow.TransferWorkflow;
+import cja.msa.cr.temporal.workflow.TransferWorkflowImpl;
+import io.temporal.client.WorkflowClient;
+import io.temporal.client.WorkflowOptions;
+import io.temporal.failure.ApplicationFailure;
+import io.temporal.testing.TestWorkflowEnvironment;
+import io.temporal.worker.Worker;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+
+/**
+ * Prueba de la saga SIN Kafka, SIN PostgreSQL y SIN servidor de Temporal: el workflow corre en
+ * memoria y con tiempo simulado, y las activities son dobles que anotan lo que les pidieron.
+ * Con el orquestador propio, probar esto exigía levantar la infraestructura.
+ */
+class TransferWorkflowTest {
+
+    private static final String TASK_QUEUE = "test-transfers";
+
+    private TestWorkflowEnvironment env;
+    private WorkflowClient client;
+    private FakeActivities activities;
+
+    @BeforeEach
+    void setUp() {
+        env = TestWorkflowEnvironment.newInstance();
+        Worker worker = env.newWorker(TASK_QUEUE);
+        worker.registerWorkflowImplementationTypes(TransferWorkflowImpl.class);
+        activities = new FakeActivities();
+        worker.registerActivitiesImplementations(activities);
+        env.start();
+        client = env.getWorkflowClient();
+    }
+
+    @AfterEach
+    void tearDown() {
+        env.close();
+    }
+
+    @Test
+    void happyPath_runsEveryStepInOrderAndCompletes() {
+        TransferState end = run("t-1");
+
+        assertEquals(TransferStatus.COMPLETED, end.status());
+        assertEquals(List.of("initiate", "reserve", "credit", "confirmDebit", "complete"), activities.calls);
+    }
+
+    @Test
+    void fundsRejected_failsTheTransfer_andCompensatesNothing() {
+        activities.rejectFunds = true;
+
+        TransferState end = run("t-2");
+
+        assertEquals(TransferStatus.FAILED, end.status());
+        // No se reservó nada: no hay release ni compensate, solo se marca FAILED
+        assertEquals(List.of("initiate", "reserve", "failTransfer"), activities.calls);
+    }
+
+    @Test
+    void creditRejected_compensatesInReverseOrder() {
+        activities.rejectCredit = true;
+
+        TransferState end = run("t-3");
+
+        assertEquals(TransferStatus.COMPENSATED, end.status());
+        // C1 (liberar la reserva) antes que C2 (cerrar la transferencia); T3 nunca corrió
+        assertEquals(List.of("initiate", "reserve", "credit", "releaseFunds", "compensateTransfer"), activities.calls);
+    }
+
+    @Test
+    void technicalFailure_isRetriedAndThenSucceeds() {
+        activities.creditFailuresBeforeSuccess = 2;   // 2 timeouts y el 3er intento responde
+
+        TransferState end = run("t-4");
+
+        assertEquals(TransferStatus.COMPLETED, end.status());
+        assertEquals(3, activities.calls.stream().filter("credit"::equals).count());
+    }
+
+    @Test
+    void technicalFailure_afterAllRetries_compensates() {
+        activities.creditFailuresBeforeSuccess = 99;  // la red nunca responde: se agotan los 3 intentos
+
+        TransferState end = run("t-5");
+
+        assertEquals(TransferStatus.COMPENSATED, end.status());
+        assertEquals(3, activities.calls.stream().filter("credit"::equals).count());
+    }
+
+    @Test
+    void cancelSignal_compensatesAfterReserving() {
+        activities.onReserve = () -> {
+            // El cliente cancela mientras se reserva: la señal llega con la saga en marcha
+            client.newWorkflowStub(TransferWorkflow.class, "transfer-t-6").cancel("changed my mind");
+        };
+
+        TransferState end = run("t-6");
+
+        assertEquals(TransferStatus.COMPENSATED, end.status());
+        assertEquals(TransferFailures.CANCELLED, end.reason());
+        assertEquals(List.of("initiate", "reserve", "releaseFunds", "compensateTransfer"), activities.calls);
+    }
+
+    @Test
+    void query_returnsTheStateOfTheRunningSaga() {
+        TransferWorkflow wf = newStub("t-7");
+        WorkflowClient.start(wf::execute, request("t-7"));
+        env.sleep(java.time.Duration.ofSeconds(1));
+
+        assertNotNull(wf.state());
+    }
+
+    // ── Auxiliares ────────────────────────────────────────────
+
+    private TransferState run(String transferId) {
+        return newStub(transferId).execute(request(transferId));
+    }
+
+    private TransferWorkflow newStub(String transferId) {
+        return client.newWorkflowStub(TransferWorkflow.class, WorkflowOptions.newBuilder()
+                .setWorkflowId("transfer-" + transferId).setTaskQueue(TASK_QUEUE).build());
+    }
+
+    private static TransferRequest request(String transferId) {
+        return new TransferRequest(transferId, "001-0001", "002-1234567890", new BigDecimal("100.00"));
+    }
+
+    /** Activities de mentira: anotan las llamadas y fallan cuando el test lo pide. */
+    static class FakeActivities implements TransferActivities {
+
+        final List<String> calls = Collections.synchronizedList(new ArrayList<>());
+        boolean rejectFunds;
+        boolean rejectCredit;
+        int creditFailuresBeforeSuccess;
+        Runnable onReserve = () -> { };
+
+        @Override
+        public void initiateTransfer(String id, String source, String target, BigDecimal amount) {
+            calls.add("initiate");
+        }
+
+        @Override
+        public void reserveFunds(String id, String source, BigDecimal amount) {
+            calls.add("reserve");
+            onReserve.run();
+            if (rejectFunds) {
+                throw ApplicationFailure.newNonRetryableFailure("no funds", TransferFailures.FUNDS_REJECTED);
+            }
+        }
+
+        @Override
+        public void creditTransfer(String id) {
+            calls.add("credit");
+            if (rejectCredit) {
+                throw ApplicationFailure.newNonRetryableFailure("422", TransferFailures.CREDIT_REJECTED);
+            }
+            if (creditFailuresBeforeSuccess-- > 0) {
+                throw new IllegalStateException("payment network timeout");   // falla técnica: se reintenta
+            }
+        }
+
+        @Override
+        public void confirmDebit(String id) {
+            calls.add("confirmDebit");
+        }
+
+        @Override
+        public void completeTransfer(String id) {
+            calls.add("complete");
+        }
+
+        @Override
+        public void releaseFunds(String id) {
+            calls.add("releaseFunds");
+        }
+
+        @Override
+        public void compensateTransfer(String id) {
+            calls.add("compensateTransfer");
+        }
+
+        @Override
+        public void failTransfer(String id, String reason) {
+            calls.add("failTransfer");
+        }
+    }
+}
+```
+
+:::info Verifica el bloque C
+```bash
+./gradlew test
+```
+
+| Qué | Esperado |
+|---|---|
+| Resultado | `BUILD SUCCESSFUL`, siete pruebas sin fallos |
+| Trazas en la consola | Los `Activity failure ... payment network timeout` son los fallos simulados de la prueba de reintentos: no son errores |
+:::
+
+## Verificación final
+
+| Qué | Dónde | Esperado |
+|---|---|---|
+| Crédito rechazado (`FAIL-`) | `POST /transfers` | `200` con `COMPENSATED` |
+| Reserva devuelta | `GET /accounts/001-0001` | Reservado `0.00`, disponible sin cambio |
+| Sin saldo (`001-0003`, `500.00`) | `POST /transfers` | `200` con `FAILED` |
+| Orden de la compensación | Temporal UI | `releaseFunds`, luego `compensateTransfer` |
+| Cancelación | `POST /transfers/{id}/cancellation` | `202`, y la saga termina `COMPENSATED` |
+| Pruebas | `./gradlew test` | Siete en verde, sin Kafka ni PostgreSQL |
+
+## Lo que todavía falta
+
+Las compensaciones son activities con la misma política: tres intentos. Si
+`accounts` no responde `ReleaseFunds` (por ejemplo, con una versión anterior a la
+sesión 5), los tres intentos se agotan, `saga.compensate()` lanza una excepción y
+el workflow termina **fallido**, con la reserva sin devolver.
+
+| Problema que se ve hoy | Lo resuelve |
+|---|---|
+| Una compensación que se agota deja la saga fallida | Reintentar las compensaciones sin límite: la saga queda reintentando a la vista de todos |
+| Cambiar el orden de los pasos rompe las sagas en curso | Versionar con `Workflow.getVersion` |
+| Detener el worker a mitad de una saga | Se retoma al reiniciar: se repite el workflow y las activities ya hechas devuelven su resultado guardado |
+| Comparar con otro motor durable | Sesión 9: Restate |
+
+## Si algo falla
+
+| Síntoma | Causa probable | Solución |
+|---|---|---|
+| `FAIL-` no termina en `COMPENSATED` y el workflow queda fallido en `ReleaseFunds` | `accounts` sin la sesión 5: no atiende `ReleaseFunds` | Arranca `accounts` y `transfers` de la sesión 5 con `QUARKUS_PROFILE=orchestration` |
+| El `POST` tarda casi 30 segundos antes de responder | Cada intento espera 8 s la respuesta y hay 3 intentos | Es el comportamiento esperado cuando un servicio no responde |
+| La cancelación responde `404` | La saga ya terminó | Cancela mientras corre, por ejemplo con `SLOW-` |
+| `./gradlew test` muestra trazas con `IllegalStateException` | Son los fallos simulados de la prueba de reintentos | Ignóralas: lo que importa es `BUILD SUCCESSFUL` |
