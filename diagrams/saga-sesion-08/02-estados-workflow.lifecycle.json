@@ -1,0 +1,154 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "Los estados de la transferencia en el workflow",
+    "output": "static/diagrams/saga-sesion-08/02-estados-workflow.lifecycle.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "failure": {
+          "label": "final con fallo"
+        },
+        "waiting": {
+          "label": "deshaciendo"
+        }
+      }
+    }
+  },
+  "mainPath": [
+    "initiating",
+    "reserving",
+    "crediting",
+    "confirming",
+    "completing",
+    "completed"
+  ],
+  "states": [
+    {
+      "id": "initiating",
+      "type": "start",
+      "label": "INITIATING_TRANSFER",
+      "sublabel": "initiateTransfer"
+    },
+    {
+      "id": "reserving",
+      "type": "active",
+      "label": "RESERVING_FUNDS",
+      "sublabel": "reserveFunds · T1"
+    },
+    {
+      "id": "crediting",
+      "type": "active",
+      "label": "CREDITING",
+      "sublabel": "creditTransfer · T2"
+    },
+    {
+      "id": "confirming",
+      "type": "active",
+      "label": "CONFIRMING_DEBIT",
+      "sublabel": "confirmDebit · T3"
+    },
+    {
+      "id": "completing",
+      "type": "active",
+      "label": "COMPLETING",
+      "sublabel": "completeTransfer"
+    },
+    {
+      "id": "completed",
+      "type": "success",
+      "label": "COMPLETED",
+      "sublabel": "fin de la saga",
+      "tag": "final"
+    },
+    {
+      "id": "failed",
+      "type": "failure",
+      "label": "FAILED",
+      "sublabel": "reserva rechazada: nada que deshacer",
+      "tag": "final"
+    },
+    {
+      "id": "compensating",
+      "type": "waiting",
+      "label": "COMPENSATING",
+      "sublabel": "saga.compensate()"
+    },
+    {
+      "id": "compensated",
+      "type": "success",
+      "label": "COMPENSATED",
+      "sublabel": "C1 y luego C2",
+      "tag": "final"
+    }
+  ],
+  "transitions": [
+    {
+      "id": "t1",
+      "from": "initiating",
+      "to": "reserving"
+    },
+    {
+      "id": "t2",
+      "from": "reserving",
+      "to": "crediting"
+    },
+    {
+      "id": "t3",
+      "from": "crediting",
+      "to": "confirming"
+    },
+    {
+      "id": "t4",
+      "from": "confirming",
+      "to": "completing"
+    },
+    {
+      "id": "t5",
+      "from": "completing",
+      "to": "completed"
+    },
+    {
+      "id": "t6",
+      "from": "reserving",
+      "to": "failed",
+      "label": "FundsRejected"
+    },
+    {
+      "id": "t7",
+      "from": "crediting",
+      "to": "compensating",
+      "label": "CreditRejected o timeout"
+    },
+    {
+      "id": "t8",
+      "from": "reserving",
+      "to": "compensating",
+      "label": "cancel (señal)"
+    },
+    {
+      "id": "t9",
+      "from": "compensating",
+      "to": "compensated"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "Dos finales con fallo",
+      "items": [
+        "FAILED: la reserva se rechazó, no hay nada que deshacer",
+        "COMPENSATED: se reservó y se deshizo"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "No hay next()",
+      "items": [
+        "El orden son las líneas de execute(); el estado solo sirve para consultarlo"
+      ]
+    }
+  ]
+}

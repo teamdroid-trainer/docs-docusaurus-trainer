@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "El laboratorio de la sesión 7: Temporal reemplaza al orquestador propio",
+    "output": "static/diagrams/saga-sesion-07/01-laboratorio.architecture.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "messagebus": {
+          "label": "Kafka (tópicos)"
+        },
+        "database": {
+          "label": "PostgreSQL"
+        }
+      }
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Cliente",
+      "sublabel": "http/temporal.http"
+    },
+    {
+      "id": "temporal",
+      "type": "backend",
+      "label": "cja-msa-cr-temporal",
+      "sublabel": ":8083 · cliente + worker",
+      "explanation": "Un solo servicio con dos papeles: el cliente de Temporal (POST /transfers arranca el workflow, GET lo consulta) y el worker, que ejecuta el workflow y las activities. No tiene base de datos propia."
+    },
+    {
+      "id": "server",
+      "type": "backend",
+      "label": "Temporal Server",
+      "sublabel": ":7233 · historial y colas",
+      "explanation": "Guarda el historial de cada workflow y reparte el trabajo por la task queue transfers. No ejecuta código de la aplicación."
+    },
+    {
+      "id": "dbt",
+      "type": "database",
+      "label": "PostgreSQL",
+      "sublabel": "temporal · temporal_visibility"
+    },
+    {
+      "id": "ui",
+      "type": "external",
+      "label": "Temporal UI",
+      "sublabel": ":8093 · historial por saga"
+    },
+    {
+      "id": "kafka",
+      "type": "messagebus",
+      "label": "Kafka",
+      "sublabel": "*.commands · saga.replies"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "cja-msa-cr-transfers",
+      "sublabel": ":8082 · perfil orchestration"
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "cja-msa-cr-accounts",
+      "sublabel": ":8081 · perfil orchestration"
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": ":8090 · FAIL- rechaza"
+    }
+  ],
+  "connections": [
+    {
+      "id": "c1",
+      "from": "cliente",
+      "to": "temporal",
+      "label": "POST /transfers",
+      "variant": "emphasis"
+    },
+    {
+      "id": "c2",
+      "from": "temporal",
+      "to": "server",
+      "label": "start, query, signal · gRPC"
+    },
+    {
+      "id": "c3",
+      "from": "server",
+      "to": "dbt",
+      "label": "historial"
+    },
+    {
+      "id": "c4",
+      "from": "ui",
+      "to": "server",
+      "label": "lee el historial"
+    },
+    {
+      "id": "c5",
+      "from": "temporal",
+      "to": "kafka",
+      "label": "comandos y respuestas",
+      "variant": "dashed"
+    },
+    {
+      "id": "c6",
+      "from": "transf",
+      "to": "kafka",
+      "label": "transfers.commands · saga.replies",
+      "variant": "dashed"
+    },
+    {
+      "id": "c7",
+      "from": "cuentas",
+      "to": "kafka",
+      "label": "accounts.commands · saga.replies",
+      "variant": "dashed"
+    },
+    {
+      "id": "c8",
+      "from": "transf",
+      "to": "red",
+      "label": "POST /credits"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Lo que no cambia",
+      "items": [
+        "accounts, transfers y red-pagos son los mismos",
+        "Mismo contrato de comandos y respuestas, mismo POST /transfers en :8083"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Lo que desaparece",
+      "items": [
+        "Las tablas transfer_saga y saga_step",
+        "La máquina de estados y el consumidor que avanza la saga"
+      ]
+    }
+  ]
+}

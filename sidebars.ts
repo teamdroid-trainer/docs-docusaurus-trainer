@@ -210,6 +210,24 @@ const sidebars: SidebarsConfig = {
         'backend-java-quarkus/saga-sesion-05/s05-live-coding-compensacion-auditoria',
       ],
     }),
+    ...topic('tema15', {
+      type: 'category',
+      label: 'Tema 15 - SAGA: Temporal, la saga como workflow',
+      collapsed: true,
+      items: [
+        'backend-java-quarkus/saga-sesion-07/s07-punto-de-partida',
+        'backend-java-quarkus/saga-sesion-07/s07-workflow-activities',
+      ],
+    }),
+    ...topic('tema16', {
+      type: 'category',
+      label: 'Tema 16 - SAGA: Temporal, compensación y fallos',
+      collapsed: true,
+      items: [
+        'backend-java-quarkus/saga-sesion-08/s08-punto-de-partida',
+        'backend-java-quarkus/saga-sesion-08/s08-saga-fallos',
+      ],
+    }),
 
   ],
 };

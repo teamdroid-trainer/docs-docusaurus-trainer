@@ -118,6 +118,34 @@
     "sourceSha256": "e292e8b6ce1f84da7fd3e1d3797456f2722528f050f3b137836e4cac4b97c577",
     "archify": "3.3.4"
   },
+  "saga-sesion-07/01-laboratorio.architecture": {
+    "title": "El laboratorio de la sesión 7: Temporal reemplaza al orquestador propio",
+    "type": "architecture",
+    "src": "/diagrams/saga-sesion-07/01-laboratorio.architecture.html",
+    "sourceSha256": "de7fdb34f3daea63f3a2e713dec8c296f7e8cb31ca4138a8c1e558d05897a7f4",
+    "archify": "3.3.4"
+  },
+  "saga-sesion-07/02-workflow-activity.sequence": {
+    "title": "Una transferencia en Temporal: el workflow decide, las activities hacen",
+    "type": "sequence",
+    "src": "/diagrams/saga-sesion-07/02-workflow-activity.sequence.html",
+    "sourceSha256": "003d87b7c82bcd08ba015ea31cd0e1075a852035fb072bcc40b67c37f1daf9ad",
+    "archify": "3.3.4"
+  },
+  "saga-sesion-08/02-compensacion-saga.sequence": {
+    "title": "Crédito rechazado: Saga.compensate deshace en orden inverso",
+    "type": "sequence",
+    "src": "/diagrams/saga-sesion-08/02-compensacion-saga.sequence.html",
+    "sourceSha256": "ac70eac63b1cbb8107d088d8b6d84bd673f81370353dd75a0b2dda99147db9cd",
+    "archify": "3.3.4"
+  },
+  "saga-sesion-08/02-estados-workflow.lifecycle": {
+    "title": "Los estados de la transferencia en el workflow",
+    "type": "lifecycle",
+    "src": "/diagrams/saga-sesion-08/02-estados-workflow.lifecycle.html",
+    "sourceSha256": "c37a0d173010799b47e912574c089dc76549a6f4e7c9e20521b3b6fbc2ec369d",
+    "archify": "3.3.4"
+  },
   "saga/01-dos-fases-2pc.sequence": {
     "title": "2PC: si el coordinador cae, las filas quedan bloqueadas",
     "type": "sequence",

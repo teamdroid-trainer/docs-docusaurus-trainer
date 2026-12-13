@@ -1,0 +1,150 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Una transferencia en Temporal: el workflow decide, las activities hacen",
+    "output": "static/diagrams/saga-sesion-07/02-workflow-activity.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "dashed": {
+          "label": "comando o respuesta por Kafka"
+        },
+        "emphasis": {
+          "label": "decisión del workflow"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Cliente",
+      "sublabel": "http"
+    },
+    {
+      "id": "app",
+      "type": "backend",
+      "label": "cja-msa-cr-temporal",
+      "sublabel": ":8083 · worker"
+    },
+    {
+      "id": "server",
+      "type": "backend",
+      "label": "Temporal Server",
+      "sublabel": ":7233"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "transfers",
+      "sublabel": ":8082"
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "accounts",
+      "sublabel": ":8081"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "cliente",
+      "to": "app",
+      "y": 160,
+      "label": "1 · POST /transfers",
+      "variant": "emphasis",
+      "note": "workflowId transfer-<id>"
+    },
+    {
+      "id": "m2",
+      "from": "app",
+      "to": "server",
+      "y": 206,
+      "label": "2 · StartWorkflow",
+      "note": "queda en el historial"
+    },
+    {
+      "id": "m3",
+      "from": "server",
+      "to": "app",
+      "y": 252,
+      "label": "3 · tarea del workflow",
+      "note": "task queue transfers"
+    },
+    {
+      "id": "m4",
+      "from": "app",
+      "to": "transf",
+      "y": 298,
+      "label": "4 · activity initiateTransfer",
+      "variant": "dashed",
+      "note": "InitiateTransfer"
+    },
+    {
+      "id": "m5",
+      "from": "transf",
+      "to": "app",
+      "y": 344,
+      "label": "5 · TransferInitiated",
+      "variant": "dashed",
+      "note": "saga.replies"
+    },
+    {
+      "id": "m6",
+      "from": "app",
+      "to": "cuentas",
+      "y": 390,
+      "label": "6 · activity reserveFunds",
+      "variant": "dashed",
+      "note": "ReserveFunds · T1"
+    },
+    {
+      "id": "m7",
+      "from": "cuentas",
+      "to": "app",
+      "y": 436,
+      "label": "7 · FundsReserved",
+      "variant": "dashed",
+      "note": "saga.replies"
+    },
+    {
+      "id": "m8",
+      "from": "app",
+      "to": "server",
+      "y": 482,
+      "label": "8 · ActivityCompleted",
+      "note": "el resultado queda guardado"
+    },
+    {
+      "id": "m9",
+      "from": "app",
+      "to": "cliente",
+      "y": 528,
+      "label": "9 · 200 COMPLETED",
+      "variant": "return",
+      "note": "tras creditTransfer, confirmDebit y completeTransfer"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Workflow",
+      "items": [
+        "Decide el orden y las compensaciones",
+        "Sin I/O: debe ser determinista"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Activities",
+      "items": [
+        "Hacen el I/O: mandan el comando y esperan su respuesta",
+        "Timeout de 10 s y 3 intentos"
+      ]
+    }
+  ]
+}
