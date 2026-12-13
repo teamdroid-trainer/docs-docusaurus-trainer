@@ -217,6 +217,7 @@ const sidebars: SidebarsConfig = {
       items: [
         'backend-java-quarkus/saga-sesion-07/s07-punto-de-partida',
         'backend-java-quarkus/saga-sesion-07/s07-workflow-activities',
+        'backend-java-quarkus/saga-sesion-07/s07-live-coding-workflow-activities',
       ],
     }),
     ...topic('tema16', {
@@ -226,6 +227,7 @@ const sidebars: SidebarsConfig = {
       items: [
         'backend-java-quarkus/saga-sesion-08/s08-punto-de-partida',
         'backend-java-quarkus/saga-sesion-08/s08-saga-fallos',
+        'backend-java-quarkus/saga-sesion-08/s08-live-coding-saga-fallos',
       ],
     }),
 
