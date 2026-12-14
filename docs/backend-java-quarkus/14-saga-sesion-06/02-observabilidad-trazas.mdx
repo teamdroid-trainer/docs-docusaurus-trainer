@@ -1,0 +1,170 @@
+---
+id: s06-observabilidad-trazas
+title: "2. Trazas, logs y métricas"
+sidebar_label: "2. Conceptos"
+description: "Los conceptos que usa la sesión 6: las tres señales de observabilidad, trazas y spans con propagación de contexto por HTTP y Kafka, logs correlacionados por traceId, métricas con exemplars, y por qué el outbox parte la traza en coreografía."
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# Trazas, logs y métricas
+
+La teoría de la saga está en [El problema y la saga](../patron-saga/saga-problema).
+Esta página explica qué mide cada señal, qué verás en el laboratorio y cómo se
+usan juntas para diagnosticar.
+
+## Las tres señales
+
+| Señal | Responde | En el laboratorio |
+|---|---|---|
+| **Traza** | ¿Por dónde pasó esta petición y cuánto tardó cada tramo? | Jaeger, http://localhost:16686 |
+| **Log** | ¿Qué decidió este servicio en este momento? | Consola de cada servicio, con el `traceId` |
+| **Métrica** | ¿Cuántas veces ocurre y cuánto tarda, en promedio? | `/q/metrics` de cada servicio |
+
+Ninguna basta sola. La métrica avisa de que algo cambió, la traza dice **dónde**,
+y el log dice **por qué**.
+
+## Trazas, spans y propagación
+
+Una **traza** es el recorrido completo de una petición. Se compone de **spans**:
+cada uno es un tramo con nombre, duración y atributos (por ejemplo, el código
+HTTP). Todos los spans de una traza comparten el mismo `traceId`.
+
+Para que spans de **servicios distintos** terminen en la misma traza, el
+contexto tiene que viajar con el mensaje:
+
+| Salto | Cómo viaja el contexto |
+|---|---|
+| HTTP (`transfers` → `red-pagos`) | Cabecera `traceparent` |
+| Kafka (comando o respuesta) | Cabeceras del mensaje |
+
+Quarkus lo hace solo: el cliente REST y el emisor de Kafka agregan el contexto, y
+el servidor REST y el consumidor de Kafka lo leen y siguen la misma traza. Cada
+mensaje de Kafka aparece como **dos spans**: `publish` en quien lo manda y
+`receive` en quien lo atiende.
+
+<ArchifyDiagram id="saga-sesion-06/02-traza-compensacion.sequence" minHeight={780} />
+
+## Qué spans verás
+
+Lo que genera la instrumentación automática, sin escribir código:
+
+| Span | Quién lo genera | Qué cuenta |
+|---|---|---|
+| `POST /transfers` | Orquestador | La petición del cliente, raíz de la traza |
+| `transfers.commands publish` y `receive` | Orquestador y `transfers` | Un comando por Kafka |
+| `saga.replies publish` y `receive` | Servicio y orquestador | La respuesta por Kafka |
+| `POST /credits` | `transfers` y `red-pagos` | La llamada REST a la red de pagos, vista por ambos lados |
+| `exists`, `setex` | `accounts` | La idempotencia en Redis |
+| `SELECT`, `INSERT`, `UPDATE` | Cada servicio | PostgreSQL reactivo |
+
+En el laboratorio, una transferencia completa llega a unos 90 spans, y una sin
+saldo a unos 45: se ve de un vistazo cuántos pasos se dieron.
+
+## Logs correlacionados
+
+La traza dice dónde, pero el motivo de una decisión está en el log. Para pasar de
+uno a otro, cada línea lleva el `traceId` y el `spanId`:
+
+<Tabs>
+<TabItem value="formato" label="El formato">
+
+```properties title="application.properties"
+quarkus.log.console.format=%d{HH:mm:ss.SSS} %-5p [%X{traceId},%X{spanId}] [%c{1}] %s%e%n
+```
+
+</TabItem>
+<TabItem value="linea" label="Una línea">
+
+```text
+18:34:27.446 INFO  [0dece9a993976b9c69c26ed668ba4920,931f8fbf0bca9b83] [SagaCommandsConsumer] [KAFKA] -> saga.replies CreditRejected (transfer 4742f28e-...)
+```
+
+</TabItem>
+<TabItem value="seguir" label="Seguir una saga">
+
+El mismo `traceId` aparece en los cuatro servicios. Con el de una línea del
+orquestador se ve la saga entera:
+
+```bash
+grep -h "<traceId>" orchestrator.log transfers.log accounts.log red-pagos.log | sort
+```
+
+Y el mismo identificador abre la traza: `http://localhost:16686/trace/<traceId>`.
+
+</TabItem>
+</Tabs>
+
+:::warning La sintaxis del formato
+El valor por defecto de una clave del MDC no se escribe con `:-`. Con
+`%X{traceId:-}` el `traceId` sale siempre vacío (`[,]`). Usa `%X{traceId}`.
+:::
+
+## Métricas
+
+Cada servicio publica `GET /q/metrics` en formato Prometheus. No hay Prometheus ni
+Grafana en el laboratorio: se leen directamente del endpoint.
+
+| Métrica | Para qué |
+|---|---|
+| `http_server_requests_seconds_count` y `_sum` | Peticiones y tiempo de cada ruta, por código HTTP |
+| `jvm_memory_used_bytes`, `jvm_threads_live_threads` | Salud de la JVM |
+| `kafka_consumer_*` | Mensajes consumidos y retraso de los consumidores |
+
+Las líneas de `http_server_requests` incluyen un **exemplar** con el `trace_id` de
+una petición real: de la métrica a la traza que la explica.
+
+## Coreografía: el outbox parte la traza
+
+En orquestación toda la saga cuelga de un `POST /transfers`: una sola traza. En
+coreografía no.
+
+<ArchifyDiagram id="saga-sesion-06/02-coreografia-trazas.sequence" minHeight={620} />
+
+El patrón outbox guarda el evento en la base y un proceso aparte, el
+`OutboxRelay`, lo publica en Kafka. Ese proceso **no tiene la petición original**,
+así que el contexto se pierde y cada publicación abre una traza nueva. Una
+transferencia aparece como varias trazas: la del `POST /transfers`, y una por cada
+evento (`transfers.events publish`, `accounts.events publish`).
+
+| | Orquestación | Coreografía |
+|---|---|---|
+| Trazas por transferencia | Una | Varias, una por evento publicado |
+| Cómo se unen | Mismo `traceId` | Por `transferId` en logs y en el estado |
+| Quién conoce el flujo | El orquestador | Nadie: está repartido |
+
+:::info La observabilidad también es un criterio de decisión
+La facilidad de seguir una saga es una de las diferencias reales entre
+orquestación y coreografía, y entra en la comparación del cierre del curso.
+:::
+
+## Ruido y muestreo
+
+- **Muestreo.** En el laboratorio se guarda el 100 % de las trazas
+  (`quarkus.otel.traces.sampler=always_on`). En producción se muestrea una parte.
+- **Trazas sueltas de arranque.** Cada servicio recrea sus tablas al arrancar: en
+  Jaeger aparecen trazas de `DROP table` y `CREATE table`.
+- **El sondeo del outbox.** En coreografía, `SELECT outbox_event` genera una traza de
+  un span cada segundo.
+
+Filtra siempre por **operación** (`POST /transfers`) para ver solo las sagas.
+
+## Diagnosticar un fallo
+
+El método es el mismo para cualquier fallo: la métrica o el cliente dicen que algo
+anda mal, la traza dice dónde, y el log dice por qué.
+
+| Síntoma | Dónde mirar | Qué se ve |
+|---|---|---|
+| La respuesta tarda 30 s y llega `202` | Estado de la saga y su auditoría | La saga se quedó en un estado y un paso en `PENDING` |
+| Un servicio no responde | `/q/health` del servicio | El canal de Kafka en `[KO]` |
+| Una compensación inesperada | Jaeger: servicio `red-pagos`, tag `http.response.status_code=422` | El rechazo y los comandos que deshacen |
+| Un paso lento | La duración de sus spans en la traza | El tramo que más tarda |
+
+## Comprueba lo aprendido
+
+1. ¿Por qué cada mensaje de Kafka son dos spans y no uno?
+2. En coreografía, una sola transferencia aparece en tres trazas. ¿Qué ocurre
+   entre `OutboxRelay publica` y la traza siguiente?
+3. Un `traceId` vacío en los logs, ¿qué dos cosas puedes revisar?

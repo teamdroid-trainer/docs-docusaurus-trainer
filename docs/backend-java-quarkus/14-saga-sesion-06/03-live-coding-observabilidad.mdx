@@ -1,0 +1,213 @@
+---
+id: s06-live-coding-observabilidad
+title: "3. Live coding: instrumentar el laboratorio y diagnosticar fallos"
+sidebar_label: "3. Live coding"
+description: "Guía paso a paso de la sesión 6: 3 pasos para que los cuatro servicios envíen trazas a Jaeger, escriban el traceId en el log y publiquen métricas, y 5 escenarios de camino feliz, compensación, coreografía y un fallo real."
+---
+
+# Live coding: instrumentar el laboratorio y diagnosticar fallos
+
+Esta sesión se construye en dos partes. Primero, tres pasos que instrumentan los
+cuatro servicios, los mismos en cada uno:
+
+1. Jaeger se fija a una versión conocida en el `docker compose`.
+2. Cada servicio agrega las dos dependencias de observabilidad.
+3. Cada servicio agrega su configuración: a dónde mandar las trazas, el formato del
+   log y la ruta de las métricas.
+
+Después, cinco escenarios que se ejecutan y se observan: el camino feliz, la
+compensación, el caso sin saldo, los mismos flujos en coreografía y un fallo real.
+
+Los 3 pasos y los escenarios se agrupan en dos bloques, y cada uno termina con
+algo que se puede verificar.
+
+| Bloque | Pasos | Servicio | Resultado visible |
+|---|---|---|---|
+| A | 1-3 | `saga-infra` y los cuatro servicios | Los cuatro servicios aparecen en Jaeger y el log lleva el `traceId` |
+| B | Escenarios 1-5 | Todo el laboratorio | Camino feliz y compensación en una traza; un fallo real diagnosticado |
+
+## Bloque A · Instrumentar los servicios
+
+### Paso 1 · Jaeger con versión fija
+
+Jaeger ya está en `saga-infra`. Se fija la versión para que el laboratorio no
+cambie solo, y se confirma que expone la interfaz y los puertos OTLP.
+
+Cambia la línea `image` del servicio `jaeger`:
+
+```yaml title="saga-infra › docker-compose.yml"
+    image: jaegertracing/all-in-one:1.76.0
+```
+
+Los puertos que usa el laboratorio: `16686` (interfaz), `4317` (OTLP gRPC) y `4318`
+(OTLP HTTP).
+
+### Paso 2 · Las dependencias
+
+Dos extensiones de Quarkus: OpenTelemetry (trazas) y Micrometer con el registro de
+Prometheus (métricas). Con ellas, Kafka, REST, PostgreSQL reactivo y Redis se
+instrumentan solos. Lo mismo en `orchestrator`, `accounts`, `transfers` y
+`red-pagos`.
+
+Agrega las líneas resaltadas en el `build.gradle.kts` de cada servicio, después de
+`quarkus-smallrye-health`:
+
+```kotlin title="build.gradle.kts de los cuatro servicios" {2-4}
+    implementation("io.quarkus:quarkus-smallrye-health")
+    // ── Observabilidad (sesión 6): trazas a Jaeger y métricas en /q/metrics ──
+    implementation("io.quarkus:quarkus-opentelemetry")
+    implementation("io.quarkus:quarkus-micrometer-registry-prometheus")
+```
+
+### Paso 3 · La configuración
+
+Tres decisiones, iguales en los cuatro servicios. Las trazas salen por **OTLP gRPC**
+al puerto `4317`. El formato del log lleva el `traceId` y el `spanId`, con la
+sintaxis `%X{traceId}`. Las métricas se publican en `/q/metrics`.
+
+Agrega al final de `application.properties` de cada servicio:
+
+```properties title="application.properties de los cuatro servicios"
+# -- SESION 6 - Observabilidad: trazas, logs y metricas --
+# Trazas: OTLP gRPC hacia Jaeger (saga-infra, puerto 4317). Cada servicio aparece en Jaeger
+# con su quarkus.application.name. Kafka, REST y PostgreSQL reactivo se instrumentan solos.
+quarkus.otel.exporter.otlp.endpoint=${OTLP_ENDPOINT:http://localhost:4317}
+# Todas las trazas se guardan (laboratorio). En produccion se muestrea.
+quarkus.otel.traces.sampler=always_on
+# Logs: el traceId y el spanId en cada linea para pasar de un log a su traza en Jaeger
+quarkus.log.console.format=%d{HH:mm:ss.SSS} %-5p [%X{traceId},%X{spanId}] [%c{1}] %s%e%n
+# Metricas Prometheus en /q/metrics
+quarkus.micrometer.export.prometheus.path=/q/metrics
+```
+
+:::info Verifica el bloque A
+Reinicia los servicios (`./scripts/lab.sh start orchestration`), haz una
+transferencia y comprueba:
+
+| Qué | Dónde | Esperado |
+|---|---|---|
+| Servicios en Jaeger | `GET http://localhost:16686/api/services` | `cja-msa-cr-orchestrator`, `cja-msa-cr-accounts`, `cja-msa-cr-transfers` y `red-pagos` |
+| `traceId` en el log | Una línea cualquiera de un servicio, tras la petición | `[0dece9a9...,931f8fbf...]` entre corchetes, no `[,]` |
+| Métricas | `GET http://localhost:8083/q/metrics` | Formato Prometheus, con `jvm_` y `http_server_requests` |
+:::
+
+## Bloque B · Escenarios
+
+Las peticiones están en la colección de Postman de `saga-infra`, y cada una trae su
+prueba. Con el laboratorio en modo orquestación:
+
+### Escenario 1 · Camino feliz
+
+Pide la transferencia `001-0001` → `002-1234567890` por `100.00`:
+
+```http
+POST http://localhost:8083/transfers
+Content-Type: application/json
+
+{"sourceAccount": "001-0001", "targetAccount": "002-1234567890", "amount": 100.00}
+```
+
+Responde `200` con `COMPLETED`. En Jaeger, servicio `cja-msa-cr-orchestrator`, operación
+`POST /transfers`: **una traza con los cuatro servicios**, con los cinco pares
+`publish` y `receive`, la llamada `POST /credits` y las consultas a PostgreSQL.
+
+### Escenario 2 · Compensación
+
+Con el destino `FAIL-002-1234567890`, la red responde `422`. En Jaeger, servicio
+`red-pagos` con el tag `http.response.status_code=422`: tras `CreditTransfer` aparece
+`CreditRejected`, y después `ReleaseFunds` y `CompensateTransfer`. `GET /accounts/001-0001`
+vuelve a mostrar el reservado en `0.00`.
+
+La auditoría paso a paso: `GET /sagas/{transferId}/steps` devuelve cada comando con su
+respuesta y su duración.
+
+### Escenario 3 · Sin saldo
+
+`001-0003` con `500.00` termina en `FAILED`. En la traza **no hay** `ReleaseFunds`:
+`accounts` respondió `FundsRejected` sin reservar nada.
+
+### Escenario 4 · Los mismos flujos en coreografía
+
+Cambia de modo con `./scripts/lab.sh start choreography` y pide las mismas
+transferencias a `transfers` (`POST http://localhost:8082/transfers`): `COMPLETED` y
+`COMPENSATED`.
+
+En Jaeger, `POST /transfers` solo muestra el primer tramo; el resto de la saga son
+trazas que empiezan en `transfers.events publish` y `accounts.events publish`. Para
+unirlas se usa el `transferId` en los logs.
+
+### Escenario 5 · Un fallo real: la red lenta
+
+De vuelta en orquestación, pide `SLOW-002-1234567890`. `red-pagos` tarda 10 s y `transfers`
+solo espera 3 s:
+
+```http
+POST http://localhost:8083/transfers
+Content-Type: application/json
+
+{"sourceAccount": "001-0002", "targetAccount": "SLOW-002-1234567890", "amount": 10.00}
+```
+
+Se diagnostica con las tres señales:
+
+| Señal | Qué se ve |
+|---|---|
+| Respuesta | `202` a los 30 s, con la saga en `CREDITING` |
+| Log de `transfers` | `PaymentNetworkTimeoutException` y `A message sent to channel transfers-commands has been nacked, fail-stop` |
+| `GET :8082/q/health` | `DOWN`, con el canal `transfers-commands` en `[KO]` |
+| Una transferencia nueva | Se queda en `INITIATING_TRANSFER` |
+| `GET /sagas/{id}/steps` | `CreditTransfer` en `PENDING`, sin respuesta ni timeout |
+
+El fallo de un solo mensaje detuvo el consumidor completo de `transfers`: ninguna saga
+nueva avanza. No hay timeout que cierre la saga ni compensación que libere la reserva.
+
+:::warning Recuperar el laboratorio
+Reiniciar solo `transfers` no basta: su base se recrea al arrancar y el mensaje que
+falló se vuelve a leer y vuelve a fallar. Usa `./scripts/lab.sh start orchestration`
+(clase limpia).
+:::
+
+:::info Verifica el bloque B
+| Escenario | Esperado |
+|---|---|
+| 1 | `200 COMPLETED` y una traza con los cuatro servicios |
+| 2 | `200 COMPENSATED`, `ReleaseFunds` y `CompensateTransfer` en la traza, reservado `0.00` |
+| 3 | `200 FAILED`, sin `ReleaseFunds` |
+| 4 | `COMPLETED` y `COMPENSATED` en coreografía, con la saga repartida en varias trazas |
+| 5 | `202 CREDITING`, `transfers` en `DOWN` y la saga siguiente en `INITIATING_TRANSFER` |
+:::
+
+## Verificación final
+
+| Qué | Dónde | Esperado |
+|---|---|---|
+| Cuatro servicios reportan | Jaeger, lista de servicios | `orchestrator`, `accounts`, `transfers` y `red-pagos` |
+| Una saga, una traza | Jaeger, operación `POST /transfers` | Spans de los cuatro servicios bajo el mismo `traceId` |
+| Compensación visible | Jaeger, tag `http.response.status_code=422` en `red-pagos` | `CreditRejected`, `ReleaseFunds`, `CompensateTransfer` |
+| Log correlacionado | Los cuatro logs, buscando un `traceId` | La saga completa, ordenada por hora |
+| Métricas | `/q/metrics` | `http_server_requests_seconds_count{uri="/transfers"}` aumenta con cada transferencia |
+| Fallo diagnosticado | Escenario 5 | `transfers` en `DOWN` y la causa en su log |
+
+## Lo que todavía falta
+
+El escenario 5 dejó un problema sin resolver, y la observabilidad solo lo **muestra**:
+
+| Problema que se ve hoy | Lo resuelve |
+|---|---|
+| Un paso sin respuesta deja la saga esperando sin límite | Timeouts por paso: una saga durable los declara (sesión 7, Temporal) |
+| Un mensaje que falla detiene el consumidor completo | Reintentos y compensación automáticos (sesiones 7 y 8) |
+| Al reiniciar, las sagas a medio camino no se retoman | Estado durable en el servidor de Temporal |
+| Las trazas viven en memoria y todo se muestrea | Almacenamiento persistente y muestreo en un ambiente real |
+
+## Si algo falla
+
+| Síntoma | Causa probable | Solución |
+|---|---|---|
+| `First received frame was not SETTINGS` en los logs | El exportador habla gRPC y apuntó al puerto HTTP `4318` | Usa `http://localhost:4317` |
+| Jaeger no muestra el servicio | El servicio arrancó antes de que Jaeger estuviera listo, o aún no recibió tráfico | Haz una petición y recarga; revisa el puerto `4317` |
+| El log muestra `[,]` en lugar del `traceId` | Formato con `%X{traceId:-}`, o la línea no está dentro de una petición | Usa `%X{traceId}`; las líneas de arranque no tienen traza |
+| Aparecen trazas de `DROP table` y `CREATE table` | Cada servicio recrea sus tablas al arrancar | Filtra por la operación `POST /transfers` |
+| La primera transferencia tarda unos segundos | Kafka asigna las particiones a los consumidores nuevos | Nada que hacer: las siguientes tardan milisegundos |
+| El puerto `8081`, `8082`, `8083` u `8090` está ocupado | Un servicio de una corrida anterior sigue vivo | `./scripts/lab.sh start ...` lo detiene antes de arrancar |
+| Tras el escenario 5, ninguna transferencia avanza | `transfers` detenido por el fallo provocado | `./scripts/lab.sh start orchestration` |
+| En coreografía no hay trazas del orquestador | El orquestador no corre en ese modo | Es lo esperado |

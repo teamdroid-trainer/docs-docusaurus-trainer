@@ -1,0 +1,123 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Coreografía: el outbox parte la saga en varias trazas",
+    "output": "static/diagrams/saga-sesion-06/02-coreografia-trazas.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "dashed": {
+          "label": "evento por Kafka"
+        },
+        "emphasis": {
+          "label": "petición del cliente"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Postman",
+      "sublabel": "http"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "transfers",
+      "sublabel": ":8082 · outbox"
+    },
+    {
+      "id": "kafka",
+      "type": "messagebus",
+      "label": "Kafka",
+      "sublabel": "*.events"
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "accounts",
+      "sublabel": ":8081 · outbox"
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": ":8090"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "cliente",
+      "to": "transf",
+      "y": 160,
+      "label": "1 · POST /transfers",
+      "variant": "emphasis",
+      "note": "TRAZA 1: guarda y encola"
+    },
+    {
+      "id": "m2",
+      "from": "transf",
+      "to": "kafka",
+      "y": 206,
+      "label": "2 · OutboxRelay publica",
+      "variant": "dashed",
+      "note": "TRAZA 2 nueva"
+    },
+    {
+      "id": "m3",
+      "from": "kafka",
+      "to": "cuentas",
+      "y": 252,
+      "label": "3 · TransferRequested",
+      "variant": "dashed",
+      "note": "reserva y encola"
+    },
+    {
+      "id": "m4",
+      "from": "cuentas",
+      "to": "kafka",
+      "y": 298,
+      "label": "4 · OutboxRelay publica",
+      "variant": "dashed",
+      "note": "TRAZA 3 nueva"
+    },
+    {
+      "id": "m5",
+      "from": "kafka",
+      "to": "transf",
+      "y": 344,
+      "label": "5 · FundsReserved",
+      "variant": "dashed",
+      "note": "receive en transfers"
+    },
+    {
+      "id": "m6",
+      "from": "transf",
+      "to": "red",
+      "y": 390,
+      "label": "6 · POST /credits",
+      "note": "sigue la traza 3"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "Por qué se parte",
+      "items": [
+        "El OutboxRelay publica desde un proceso aparte, sin la petición original"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Cómo se une",
+      "items": [
+        "Por transferId en los logs y en el estado de la transferencia"
+      ]
+    }
+  ]
+}

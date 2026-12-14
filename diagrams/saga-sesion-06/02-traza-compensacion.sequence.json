@@ -1,0 +1,176 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Una compensación en una sola traza: el mismo traceId en los cuatro servicios",
+    "output": "static/diagrams/saga-sesion-06/02-traza-compensacion.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "dashed": {
+          "label": "mensaje por Kafka (un span publish y otro receive)"
+        },
+        "security": {
+          "label": "rechazo / compensación"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Postman",
+      "sublabel": "http"
+    },
+    {
+      "id": "orq",
+      "type": "backend",
+      "label": "orchestrator",
+      "sublabel": ":8083"
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "transfers",
+      "sublabel": ":8082"
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "accounts",
+      "sublabel": ":8081"
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": ":8090"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "cliente",
+      "to": "orq",
+      "y": 160,
+      "label": "1 · POST /transfers",
+      "variant": "emphasis",
+      "note": "FAIL-002-1234567890"
+    },
+    {
+      "id": "m2",
+      "from": "orq",
+      "to": "cuentas",
+      "y": 206,
+      "label": "2 · ReserveFunds",
+      "variant": "dashed",
+      "note": "accounts.commands publish"
+    },
+    {
+      "id": "m3",
+      "from": "cuentas",
+      "to": "orq",
+      "y": 252,
+      "label": "3 · FundsReserved",
+      "variant": "dashed",
+      "note": "saga.replies"
+    },
+    {
+      "id": "m4",
+      "from": "orq",
+      "to": "transf",
+      "y": 298,
+      "label": "4 · CreditTransfer",
+      "variant": "dashed",
+      "note": "transfers.commands publish"
+    },
+    {
+      "id": "m5",
+      "from": "transf",
+      "to": "red",
+      "y": 344,
+      "label": "5 · POST /credits",
+      "note": "span REST"
+    },
+    {
+      "id": "m6",
+      "from": "red",
+      "to": "transf",
+      "y": 390,
+      "label": "6 · 422 ACCOUNT_NOT_FOUND",
+      "variant": "security",
+      "note": "status 422"
+    },
+    {
+      "id": "m7",
+      "from": "transf",
+      "to": "orq",
+      "y": 436,
+      "label": "7 · CreditRejected",
+      "variant": "security",
+      "note": "saga.replies"
+    },
+    {
+      "id": "m8",
+      "from": "orq",
+      "to": "cuentas",
+      "y": 482,
+      "label": "8 · ReleaseFunds",
+      "variant": "security",
+      "note": "deshace T1"
+    },
+    {
+      "id": "m9",
+      "from": "cuentas",
+      "to": "orq",
+      "y": 528,
+      "label": "9 · FundsReleased",
+      "variant": "dashed"
+    },
+    {
+      "id": "m10",
+      "from": "orq",
+      "to": "transf",
+      "y": 574,
+      "label": "10 · CompensateTransfer",
+      "variant": "security",
+      "note": "deshace el registro"
+    },
+    {
+      "id": "m11",
+      "from": "transf",
+      "to": "orq",
+      "y": 620,
+      "label": "11 · TransferCompensated",
+      "variant": "dashed"
+    },
+    {
+      "id": "m12",
+      "from": "orq",
+      "to": "cliente",
+      "y": 666,
+      "label": "12 · 200 COMPENSATED",
+      "variant": "return",
+      "note": "la reserva volvió"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Una sola traza",
+      "items": [
+        "Los doce mensajes comparten el mismo traceId",
+        "El contexto viaja en cabeceras de Kafka y de HTTP"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Dónde buscarla",
+      "items": [
+        "Servicio red-pagos, tag http.response.status_code=422"
+      ]
+    }
+  ]
+}

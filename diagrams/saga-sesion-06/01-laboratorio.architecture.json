@@ -1,0 +1,175 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "El laboratorio de la sesión 6: cada servicio manda sus trazas a Jaeger",
+    "output": "static/diagrams/saga-sesion-06/01-laboratorio.architecture.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "messagebus": {
+          "label": "Kafka (tópicos)"
+        },
+        "database": {
+          "label": "PostgreSQL / Redis"
+        }
+      }
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Postman",
+      "sublabel": "saga-infra/postman"
+    },
+    {
+      "id": "orq",
+      "type": "backend",
+      "label": "cja-msa-cr-orchestrator",
+      "sublabel": ":8083 · modo orquestación",
+      "explanation": "El orquestador propio. Solo existe en modo orquestación: en coreografía no se levanta."
+    },
+    {
+      "id": "transf",
+      "type": "backend",
+      "label": "cja-msa-cr-transfers",
+      "sublabel": ":8082",
+      "explanation": "Con el perfil orchestration atiende comandos; sin perfil, trabaja en coreografía con eventos."
+    },
+    {
+      "id": "cuentas",
+      "type": "backend",
+      "label": "cja-msa-cr-accounts",
+      "sublabel": ":8081"
+    },
+    {
+      "id": "red",
+      "type": "external",
+      "label": "red-pagos",
+      "sublabel": ":8090 · FAIL- y SLOW-"
+    },
+    {
+      "id": "kafka",
+      "type": "messagebus",
+      "label": "Kafka",
+      "sublabel": "*.commands · *.events · saga.replies"
+    },
+    {
+      "id": "db",
+      "type": "database",
+      "label": "PostgreSQL · Redis",
+      "sublabel": "una base por servicio"
+    },
+    {
+      "id": "jaeger",
+      "type": "backend",
+      "label": "Jaeger",
+      "sublabel": ":16686 UI · :4317 OTLP gRPC",
+      "explanation": "Recibe los spans de los cuatro servicios y los reúne por traceId. Guarda las trazas en memoria: se pierden al apagar el contenedor."
+    },
+    {
+      "id": "metrics",
+      "type": "external",
+      "label": "/q/metrics",
+      "sublabel": "Prometheus en cada servicio"
+    }
+  ],
+  "connections": [
+    {
+      "id": "c1",
+      "from": "cliente",
+      "to": "orq",
+      "label": "POST /transfers",
+      "variant": "emphasis"
+    },
+    {
+      "id": "c2",
+      "from": "orq",
+      "to": "kafka",
+      "label": "comandos y respuestas",
+      "variant": "dashed"
+    },
+    {
+      "id": "c3",
+      "from": "transf",
+      "to": "kafka",
+      "label": "transfers.commands · saga.replies",
+      "variant": "dashed"
+    },
+    {
+      "id": "c4",
+      "from": "cuentas",
+      "to": "kafka",
+      "label": "accounts.commands · saga.replies",
+      "variant": "dashed"
+    },
+    {
+      "id": "c5",
+      "from": "transf",
+      "to": "red",
+      "label": "POST /credits"
+    },
+    {
+      "id": "c6",
+      "from": "cuentas",
+      "to": "db",
+      "label": "saldos · mensajes procesados"
+    },
+    {
+      "id": "c7",
+      "from": "orq",
+      "to": "jaeger",
+      "label": "trazas · OTLP",
+      "variant": "dashed"
+    },
+    {
+      "id": "c8",
+      "from": "transf",
+      "to": "jaeger",
+      "label": "trazas · OTLP",
+      "variant": "dashed"
+    },
+    {
+      "id": "c9",
+      "from": "cuentas",
+      "to": "jaeger",
+      "label": "trazas · OTLP",
+      "variant": "dashed"
+    },
+    {
+      "id": "c10",
+      "from": "red",
+      "to": "jaeger",
+      "label": "trazas · OTLP",
+      "variant": "dashed"
+    },
+    {
+      "id": "c11",
+      "from": "metrics",
+      "to": "orq",
+      "label": "métricas"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Lo que se agrega hoy",
+      "items": [
+        "Dependencia y configuración de OpenTelemetry en los cuatro servicios",
+        "El traceId en cada línea de log y las métricas en /q/metrics"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Listo desde el inicio",
+      "items": [
+        "Jaeger en saga-infra, el script lab.sh y la colección de Postman"
+      ]
+    }
+  ]
+}

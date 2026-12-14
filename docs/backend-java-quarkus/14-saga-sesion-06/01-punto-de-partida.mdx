@@ -1,0 +1,96 @@
+---
+id: s06-punto-de-partida
+title: "1. Punto de partida de la sesión 6"
+sidebar_label: "1. Punto de partida"
+description: "Sesión 6 del laboratorio Saga: observabilidad. Los cuatro servicios mandan sus trazas a Jaeger, cada línea de log lleva su traceId y las métricas salen en /q/metrics, para diagnosticar fallos reales en orquestación y en coreografía."
+---
+
+# Punto de partida de la sesión 6
+
+Al final de la sesión 5 el orquestador completa una transferencia o la deshace,
+y `accounts` aguanta mensajes repetidos. Funciona, pero para saber **qué pasó**
+en una saga hay que abrir los logs de cuatro servicios y buscar el
+`transferId` a mano. Hoy el laboratorio se vuelve **observable**: cada saga
+queda en una sola traza que se ve en Jaeger, cada línea de log lleva el
+identificador de esa traza, y cada servicio publica sus métricas.
+
+Después se provocan fallos reales, en orquestación y en coreografía, y se
+diagnostican con lo que se acaba de construir.
+
+<ArchifyDiagram id="saga-sesion-06/01-laboratorio.architecture" minHeight={640} />
+
+:::info Objetivo de la sesión
+Se ve en Jaeger el camino feliz y la compensación de una transferencia, de
+principio a fin y a través de los cuatro servicios. Un fallo provocado se
+diagnostica con la traza, los logs y las métricas, sin adivinar.
+:::
+
+## Agenda de las 2 horas
+
+| Tiempo | Bloque | Página |
+|---|---|---|
+| 0:00 - 0:10 | Demo: seguir una saga en cuatro logs | Esta página |
+| 0:10 - 0:30 | Trazas, logs y métricas: qué mide cada señal | [2. Conceptos](./s06-observabilidad-trazas) |
+| 0:30 - 1:00 | Live coding: instrumentar los cuatro servicios | [3. Live coding](./s06-live-coding-observabilidad) |
+| 1:00 - 1:50 | Escenarios: camino feliz, compensación, coreografía y un fallo real | [3. Live coding](./s06-live-coding-observabilidad#bloque-b--escenarios) |
+| 1:50 - 2:00 | Verificación final y lo que falta | [3. Live coding](./s06-live-coding-observabilidad#verificación-final) |
+
+## Interfaces del laboratorio
+
+| Interfaz | URL |
+|---|---|
+| **Jaeger** | http://localhost:16686 |
+| Kafka UI | http://localhost:8091 |
+| Redis UI | http://localhost:8092 |
+| Swagger del orquestador | http://localhost:8083/swagger-ui |
+| Métricas de cada servicio | `/q/metrics` en `8081`, `8082`, `8083` y `8090` |
+
+Jaeger recibe las trazas por OTLP gRPC en el puerto `4317` y las guarda en
+**memoria**: se pierden al apagar el contenedor.
+
+:::tip El laboratorio de hoy
+`saga-infra` trae un script que levanta todo en uno de los dos modos, y una
+colección de Postman con cada escenario de la sesión:
+
+```bash
+./scripts/lab.sh start orchestration   # accounts, transfers, orquestador y red-pagos
+./scripts/lab.sh start choreography    # accounts, transfers y red-pagos
+```
+:::
+
+## Qué ya está construido
+
+| Pieza | Listo desde el inicio | Se programa hoy |
+|---|---|---|
+| `saga-infra` | Jaeger en el `docker compose`, `lab.sh` y la colección de Postman | — |
+| `orchestrator`, `accounts`, `transfers`, `red-pagos` | Todo lo de las sesiones 2 a 5 | Dos dependencias y un bloque de configuración |
+
+Hoy casi no se escribe código: la instrumentación de Kafka, REST, PostgreSQL y
+Redis la hace Quarkus. Lo que se aprende es **qué mirar** y **cómo
+interpretarlo**.
+
+## Demo: ¿qué pasó con esta transferencia?
+
+Con el laboratorio como al final de la sesión 5, pide una transferencia que la
+red rechaza y pregunta:
+
+| Pregunta | Respuesta hoy |
+|---|---|
+| ¿Qué servicios participaron y en qué orden? | Hay que leer cuatro logs y ordenarlos por hora |
+| ¿Cuánto tardó cada paso? | No se sabe: los logs no miden duración |
+| ¿Dónde se rechazó el crédito? | `red-pagos` lo registra, pero nada lo conecta con la transferencia |
+| ¿Es un caso aislado o pasa seguido? | No hay números: solo logs sueltos |
+
+:::tip La idea del día
+Un log cuenta un hecho en **un** servicio. Una traza cuenta la saga **entera**, y
+una métrica cuenta cuántas veces y cuánto tardó. Se necesitan las tres, y se
+enlazan por el `traceId`.
+:::
+
+## Comprueba lo aprendido
+
+1. Una saga pasa por cuatro servicios y por Kafka. ¿Qué tiene que viajar con
+   cada mensaje para que Jaeger los una en una sola traza?
+2. ¿Por qué un log sin `traceId` no basta para seguir una saga?
+3. Si el orquestador dice que un paso está `PENDING`, ¿qué señal te dice dónde
+   se detuvo?
