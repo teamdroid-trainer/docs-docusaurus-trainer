@@ -118,6 +118,27 @@
     "sourceSha256": "e292e8b6ce1f84da7fd3e1d3797456f2722528f050f3b137836e4cac4b97c577",
     "archify": "3.3.4"
   },
+  "saga-sesion-06/01-laboratorio.architecture": {
+    "title": "El laboratorio de la sesión 6: cada servicio manda sus trazas a Jaeger",
+    "type": "architecture",
+    "src": "/diagrams/saga-sesion-06/01-laboratorio.architecture.html",
+    "sourceSha256": "65ed39230e0ad90c3ce16b0cc186e66ea5e8d5354c8cb62ec081817dfea22acd",
+    "archify": "3.3.4"
+  },
+  "saga-sesion-06/02-coreografia-trazas.sequence": {
+    "title": "Coreografía: el outbox parte la saga en varias trazas",
+    "type": "sequence",
+    "src": "/diagrams/saga-sesion-06/02-coreografia-trazas.sequence.html",
+    "sourceSha256": "b3349ccca3cd02d64e7fec6adf20c7178e7a9762d73920aca346fa5182ec60c5",
+    "archify": "3.3.4"
+  },
+  "saga-sesion-06/02-traza-compensacion.sequence": {
+    "title": "Una compensación en una sola traza: el mismo traceId en los cuatro servicios",
+    "type": "sequence",
+    "src": "/diagrams/saga-sesion-06/02-traza-compensacion.sequence.html",
+    "sourceSha256": "eae7f71d059985478d5fe631a43ef3ff277499d5c5968395362b76fab85b8e2c",
+    "archify": "3.3.4"
+  },
   "saga-sesion-07/01-laboratorio.architecture": {
     "title": "El laboratorio de la sesión 7: Temporal reemplaza al orquestador propio",
     "type": "architecture",
