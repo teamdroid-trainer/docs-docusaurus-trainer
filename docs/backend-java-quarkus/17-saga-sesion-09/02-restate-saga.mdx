@@ -1,0 +1,61 @@
+---
+id: s09-restate
+title: "2. Restate: handlers, journal y objetos virtuales"
+sidebar_label: "2. Conceptos"
+description: "Los conceptos que usa el live coding de la sesión 9: Restate.run, TerminalException, objetos virtuales, workflows, consultas y comparación con Temporal."
+---
+
+# Restate: handlers, journal y objetos virtuales
+
+La idea general está en [Restate y comparativa](../patron-saga/saga-restate).
+Esta página explica cómo se usa en el laboratorio.
+
+**La frase de la sesión:** en Temporal tu worker **pide** trabajo; en Restate es
+el servidor el que **llama** a tu servicio.
+
+| | Orquestador propio | Temporal | Restate |
+|---|---|---|---|
+| Quién dirige | Tu código y una tabla | El servidor reparte tareas | El servidor llama a tus handlers por HTTP |
+| Qué se recuerda | Filas en PostgreSQL | Historial | Journal |
+| La saga | Máquina de estados | `@WorkflowMethod` | `@Workflow` |
+| Paso con efectos | Publicador de comandos | Activity | `Restate.run` |
+| Consulta | `GET /sagas/{id}` | `@QueryMethod` | Handler `@Shared` |
+| Estado por entidad | A mano | No trae un modelo propio | **Objeto virtual** por clave |
+| Servidor | Ninguno | Temporal y base de datos | Un contenedor |
+
+## Las piezas
+
+| Pieza | Qué hace | En el laboratorio |
+|---|---|---|
+| `Restate.run` | Ejecuta un paso con efectos y anota su resultado en el journal | Cada comando de Kafka |
+| `TerminalException` | Error de negocio: no se reintenta y dispara las compensaciones | `FundsRejected`, `CreditRejected` |
+| `@VirtualObject` | Estado por clave; sus handlers exclusivos corren de uno en uno | `Account`, clave = número de cuenta |
+| `@Workflow` | Se ejecuta una sola vez por clave | `TransferSaga`, clave = `transferId` |
+| `@Shared` | Lectura que no espera a las escrituras en curso | `status()`, `operations()` |
+
+:::warning Determinismo
+Igual que en Temporal: fuera de `Restate.run` no puede haber HTTP, Kafka, un
+UUID aleatorio ni el reloj del sistema, porque Restate vuelve a ejecutar el
+método para reconstruir el estado.
+:::
+
+## Reintentos y compensación
+
+| Paso | Política | Por qué |
+|---|---|---|
+| Antes de acreditar | 3 intentos | Todavía se puede deshacer |
+| Compensaciones | Sin límite | Una saga que no puede deshacerse no debe rendirse |
+| Después de acreditar (pivote) | Sin límite | El dinero ya llegó: solo queda terminar |
+
+| Falla | Qué hace la saga | Estado final |
+|---|---|---|
+| Reserva rechazada | Marca la transferencia como fallida | `FAILED` |
+| Crédito rechazado | Libera la reserva y compensa la transferencia | `COMPENSATED` |
+| Falla técnica agotada antes del pivote | Libera la reserva y la marca fallida | `FAILED` |
+
+## Versión del SDK
+
+:::warning Java 21
+El laboratorio usa `dev.restate:sdk-java-http:2.8.0`. Desde la `2.9` el SDK
+exige Java 25.
+:::

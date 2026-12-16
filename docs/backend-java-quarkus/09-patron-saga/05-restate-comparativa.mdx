@@ -224,9 +224,10 @@ curl localhost:8080/TransferenciaSaga/ejecutar/send \
 </Tabs>
 
 :::note Versión del SDK
-Los ejemplos usan la API del SDK Java de Restate 2.9 o superior (`Restate.run`,
-`Restate.state()`, `Restate.virtualObject`), sin parámetro `Context` en los
-handlers. Código anterior con `ctx.run(...)` usa la API previa, hoy obsoleta.
+Los ejemplos usan la API sin parámetro `Context` del SDK Java de Restate
+(`Restate.run`, `Restate.state()`, `Restate.virtualObject`). El laboratorio usa la
+versión `2.8.0`, porque desde la `2.9` el SDK exige Java 25. El código que se
+ejecuta está en el [Tema 17](../saga-sesion-09/s09-live-coding-restate). Código anterior con `ctx.run(...)` usa la API previa, hoy obsoleta.
 Referencia: [documentación Java de Restate](https://docs.restate.dev/develop/java/overview)
 y [guía de sagas](https://docs.restate.dev/guides/sagas).
 :::

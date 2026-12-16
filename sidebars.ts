@@ -240,6 +240,16 @@ const sidebars: SidebarsConfig = {
         'backend-java-quarkus/saga-sesion-08/s08-live-coding-saga-fallos',
       ],
     }),
+    ...topic('tema17', {
+      type: 'category',
+      label: 'Tema 17 - SAGA: Restate, saga durable y objetos virtuales',
+      collapsed: true,
+      items: [
+        'backend-java-quarkus/saga-sesion-09/s09-punto-de-partida',
+        'backend-java-quarkus/saga-sesion-09/s09-restate',
+        'backend-java-quarkus/saga-sesion-09/s09-live-coding-restate',
+      ],
+    }),
 
   ],
 };
