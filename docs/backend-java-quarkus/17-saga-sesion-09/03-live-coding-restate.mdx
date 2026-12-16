@@ -1,0 +1,862 @@
+---
+id: s09-live-coding-restate
+title: "3. Live coding: la saga en Restate"
+sidebar_label: "3. Live coding"
+description: "Guía paso a paso de la sesión 9: 9 pasos para construir la saga de transferencia en Restate, con un objeto virtual por cuenta y una API REST."
+---
+
+# Live coding: la saga en Restate
+
+Se construye desde cero el servicio que hace el trabajo del orquestador propio,
+ahora con Restate.
+
+<ArchifyDiagram id="saga-sesion-09/02-restate-saga.sequence" minHeight={720} />
+
+| Bloque | Pasos | Qué se construye | Resultado visible |
+|---|---|---|---|
+| A | 1-3 | Infraestructura, proyecto, contrato y puente con Kafka | Compila |
+| B | 4-6 | Los tipos, el objeto virtual y la saga | Compila |
+| C | 7-8 | El endpoint y el registro | Una saga lanzada desde el ingress |
+| D | 9 | La API REST | `POST /transfers` responde `COMPLETED` |
+
+## Qué se crea
+
+```text
+cja-msa-cr-restate/
+├── build.gradle.kts, gradle.properties, settings.gradle.kts   paso 2
+└── src/main/
+    ├── resources/application.properties                       paso 3
+    └── java/cja/msa/cr/restate/
+        ├── contract/                        paso 3   (se copia)  comandos y respuestas de Kafka
+        ├── messaging/                       paso 3   (se copia)  manda el comando y espera la respuesta
+        ├── saga/
+        │   ├── TransferStatus/Request/State/Failures, Retries   paso 4   datos y política de reintentos
+        │   ├── AccountObject.java           paso 5   objeto virtual: reservar, confirmar, liberar
+        │   └── TransferSaga.java            paso 6   LA SAGA
+        ├── endpoint/RestateEndpoint.java    paso 7   expone los handlers en :9080
+        └── api/                             paso 9   POST y GET /transfers
+```
+
+| Orquestador propio | Temporal | Restate |
+|---|---|---|
+| `OrchestrateTransferService` | `TransferWorkflowImpl` | `TransferSaga` |
+| `KafkaSagaCommandPublisher` | `TransferActivitiesImpl` | `Restate.run(...)` dentro de `TransferSaga` y `AccountObject` |
+| `SagaRepliesConsumer` | `SagaReplyBus` | `SagaReplyBus` (igual) |
+| Persistencia y `saga_step` | Historial | Journal y estado |
+| (no existe) | (no existe) | `AccountObject` |
+
+## Bloque A · El proyecto
+
+### Paso 1 · Restate en la infraestructura
+
+Va en un `profile`, así que el laboratorio normal no lo levanta. Agrega este
+bloque en `saga-infra`, al final de `services` y antes de `volumes`:
+
+```yaml title="saga-infra › docker-compose.yml"
+  # ----------------------------------------------------------
+  # Restate (ejecución durable): REEMPLAZA al orquestador propio en cja-msa-cr-restate.
+  #   docker compose --profile restate up -d restate
+  # Guarda su propio estado: no usa PostgreSQL.
+  # ----------------------------------------------------------
+  restate:
+    profiles: ["restate"]
+    image: docker.restate.dev/restatedev/restate:1.8.1
+    container_name: saga-restate
+    ports:
+      - "${RESTATE_INGRESS_PORT:-8080}:8080"   # ingress: aquí se invocan los handlers
+      - "${RESTATE_ADMIN_PORT:-9070}:9070"     # admin API y UI
+    extra_hosts:
+      - "host.docker.internal:host-gateway"    # Restate llama al servicio que corre en tu máquina
+    mem_limit: 1g
+```
+
+Y estas variables al final de `.env.example`:
+
+```properties title="saga-infra › .env.example"
+RESTATE_INGRESS_PORT=8080
+RESTATE_ADMIN_PORT=9070
+```
+
+Levanta la infraestructura y deja disponibles las variables que usan los ejemplos:
+
+```bash
+docker compose --profile restate up -d
+export R=localhost:8085 IN=localhost:8080 ADM=localhost:9070 J='Content-Type: application/json'
+curl -s -o /dev/null -w "Restate %{http_code}\n" $ADM/health     # 200
+```
+
+Arranca `accounts`, `transfers` (ambos con `QUARKUS_PROFILE=orchestration`) y
+`red-pagos`, como en las sesiones anteriores.
+
+### Paso 2 · El proyecto Gradle
+
+- No hay extensión de Quarkus: se usa el SDK de Java de Restate (`sdk-java-http`).
+- Versión **2.8.0**: desde la 2.9 el SDK exige Java 25 y el laboratorio usa Java 21.
+
+Crea la carpeta `cja-msa-cr-restate` junto a los otros proyectos, con el wrapper de
+Gradle (copia `gradlew`, `gradlew.bat` y `gradle/` desde `cja-msa-cr-temporal`).
+
+```kotlin title="restate › build.gradle.kts"
+// ============================================================
+// cja-msa-cr-restate — Build Script
+// Quarkus | Java 21 LTS | Gradle Kotlin DSL
+// Rol en la saga: REEMPLAZA al orquestador propio, esta vez con Restate.
+// Mismos comandos y respuestas de Kafka; la saga la ejecuta Restate.
+// ============================================================
+
+plugins {
+    java
+    id("io.quarkus")
+}
+
+repositories {
+    mavenCentral()
+    mavenLocal()
+}
+
+val quarkusPlatformGroupId: String by project
+val quarkusPlatformArtifactId: String by project
+val quarkusPlatformVersion: String by project
+
+// SDK de Restate para Java: trae el endpoint HTTP (Vert.x) y el cliente del ingress.
+// No hay extensión de Quarkus: el endpoint se arranca a mano (ver RestateEndpoint).
+// 2.8.0 es la última que corre en Java 21: desde 2.9 el SDK exige Java 25
+val restateVersion = "2.8.0"
+
+dependencies {
+    implementation(enforcedPlatform("${quarkusPlatformGroupId}:${quarkusPlatformArtifactId}:${quarkusPlatformVersion}"))
+
+    implementation("io.quarkus:quarkus-arc")
+    implementation("io.quarkus:quarkus-vertx")
+
+    // ── Restate ──────────────────────────────────────────────
+    implementation("dev.restate:sdk-java-http:${restateVersion}")
+
+    // ── REST + JSON ──────────────────────────────────────────
+    implementation("io.quarkus:quarkus-rest")
+    implementation("io.quarkus:quarkus-rest-jackson")
+    implementation("io.quarkus:quarkus-hibernate-validator")
+
+    // ── Kafka (solo para hablar con accounts y transfers) ────
+    implementation("io.quarkus:quarkus-messaging-kafka")
+
+    implementation("io.quarkus:quarkus-smallrye-openapi")
+    implementation("io.quarkus:quarkus-smallrye-health")
+}
+
+group = "cja.msa.cr.restate"
+version = "1.0.0-SNAPSHOT"
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+    toolchain {
+        languageVersion.set(JavaLanguageVersion.of(21))
+    }
+}
+
+tasks.withType<JavaCompile> {
+    options.encoding = "UTF-8"
+    // -parameters: conserva nombres de parámetros (lo usan Quarkus y Restate)
+    options.compilerArgs.add("-parameters")
+}
+```
+
+```properties title="restate › gradle.properties"
+# Versiones de la plataforma Quarkus (BOM) y del plugin de Gradle
+quarkusPluginId=io.quarkus
+quarkusPluginVersion=3.34.1
+quarkusPlatformGroupId=io.quarkus.platform
+quarkusPlatformArtifactId=quarkus-bom
+quarkusPlatformVersion=3.34.1
+```
+
+```kotlin title="restate › settings.gradle.kts"
+pluginManagement {
+    val quarkusPluginVersion: String by settings
+    val quarkusPluginId: String by settings
+    repositories {
+        mavenCentral()
+        gradlePluginPortal()
+        mavenLocal()
+    }
+    plugins {
+        id(quarkusPluginId) version quarkusPluginVersion
+    }
+}
+rootProject.name = "cja-msa-cr-restate"
+```
+
+### Paso 3 · Configuración, contrato y puente con Kafka
+
+- Dos puertos propios: la API (`8085`) y el endpoint que Restate llama (`9080`).
+- El contrato y `SagaReplyBus` son los de Temporal: hablar con `accounts` y `transfers` no cambia al cambiar de motor.
+
+```properties title="restate › application.properties"
+# ================================================================
+# cja-msa-cr-restate - Quarkus Application Configuration
+# Rol en la saga: reemplaza al orquestador propio. Restate dirige la saga.
+# ================================================================
+
+quarkus.application.name=${APP_NAME:cja-msa-cr-restate}
+# 8085: convive con el orquestador propio (8083) y con Temporal (8084)
+quarkus.http.port=${HTTP_PORT:8085}
+quarkus.smallrye-health.root-path=/q/health
+quarkus.swagger-ui.always-include=true
+quarkus.swagger-ui.path=/swagger-ui
+
+# -- RESTATE --------------------------------------------------------
+# Puerto donde ESTE servicio expone sus handlers: es Restate quien lo llama
+restate.endpoint.port=${RESTATE_ENDPOINT_PORT:9080}
+# Ingress de Restate: por aquí entran las peticiones a los handlers
+restate.ingress.url=${RESTATE_INGRESS_URL:http://localhost:8080}
+
+# Cuánto espera un paso la respuesta del servicio por Kafka
+saga.reply-timeout=${SAGA_REPLY_TIMEOUT:8s}
+
+# -- Kafka ----------------------------------------------------------
+kafka.bootstrap.servers=${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+quarkus.kafka.devservices.enabled=false
+
+mp.messaging.outgoing.transfers-commands.connector=smallrye-kafka
+mp.messaging.outgoing.transfers-commands.topic=transfers.commands
+mp.messaging.outgoing.transfers-commands.value.serializer=io.quarkus.kafka.client.serialization.ObjectMapperSerializer
+mp.messaging.outgoing.accounts-commands.connector=smallrye-kafka
+mp.messaging.outgoing.accounts-commands.topic=accounts.commands
+mp.messaging.outgoing.accounts-commands.value.serializer=io.quarkus.kafka.client.serialization.ObjectMapperSerializer
+
+# Grupo propio por instancia: la espera puede estar en cualquiera
+mp.messaging.incoming.saga-replies.connector=smallrye-kafka
+mp.messaging.incoming.saga-replies.topic=saga.replies
+mp.messaging.incoming.saga-replies.group.id=cja-msa-cr-restate-${quarkus.uuid}
+mp.messaging.incoming.saga-replies.auto.offset.reset=latest
+mp.messaging.incoming.saga-replies.value.deserializer=cja.msa.cr.restate.contract.SagaReplyDeserializer
+```
+
+Copia el contrato y el puente desde la solución de Temporal:
+
+```bash
+# desde la carpeta que contiene los proyectos
+SRC=cja-msa-cr-temporal/src/main/java/cja/msa/cr/temporal
+DST=cja-msa-cr-restate/src/main/java/cja/msa/cr/restate
+mkdir -p $DST/contract $DST/messaging
+for f in contract/SagaCommand contract/SagaReply contract/SagaCommandDeserializer contract/SagaReplyDeserializer \
+         messaging/SagaReplyBus messaging/SagaReplyTimeoutException; do
+  sed 's/cja\.msa\.cr\.temporal/cja.msa.cr.restate/' $SRC/$f.java > $DST/$f.java
+done
+cd cja-msa-cr-restate && ./gradlew compileJava
+```
+
+## Bloque B · La saga
+
+### Paso 4 · Los tipos y la política de reintentos
+
+- Solo datos. `Retries.LIMITED`: tres intentos, para los pasos que aún se pueden deshacer.
+- Sin política, `Restate.run` reintenta sin límite: se usa en compensaciones y después del pivote.
+
+```java title="restate › saga/TransferStatus.java"
+package cja.msa.cr.restate.saga;
+
+/** Estados de la saga, solo para que el cliente los consulte: el orden lo dan las líneas de {@link TransferSaga}. */
+public enum TransferStatus {
+    INITIATING_TRANSFER,
+    RESERVING_FUNDS,
+    CREDITING,
+    CONFIRMING_DEBIT,
+    COMPLETING,
+    COMPLETED,
+    COMPENSATING,
+    COMPENSATED,
+    FAILED
+}
+```
+
+```java title="restate › saga/TransferRequest.java"
+package cja.msa.cr.restate.saga;
+
+import java.math.BigDecimal;
+
+/** Entrada de la saga. El {@code transferId} es la clave del workflow en Restate. */
+public record TransferRequest(String transferId, String sourceAccount, String targetAccount, BigDecimal amount) {
+}
+```
+
+```java title="restate › saga/TransferState.java"
+package cja.msa.cr.restate.saga;
+
+import java.math.BigDecimal;
+
+/** Lo que devuelve la saga y lo que responde la consulta de estado. */
+public record TransferState(
+        String transferId,
+        String sourceAccount,
+        String targetAccount,
+        BigDecimal amount,
+        TransferStatus status,
+        String reason) {
+
+    public static TransferState start(TransferRequest r) {
+        return new TransferState(r.transferId(), r.sourceAccount(), r.targetAccount(), r.amount(),
+                TransferStatus.INITIATING_TRANSFER, null);
+    }
+
+    public TransferState with(TransferStatus status) {
+        return new TransferState(transferId, sourceAccount, targetAccount, amount, status, reason);
+    }
+
+    public TransferState with(TransferStatus status, String reason) {
+        return new TransferState(transferId, sourceAccount, targetAccount, amount, status, reason);
+    }
+}
+```
+
+```java title="restate › saga/TransferFailures.java"
+package cja.msa.cr.restate.saga;
+
+/** Fallas de NEGOCIO: viajan en una {@code TerminalException}, que Restate no reintenta. */
+public final class TransferFailures {
+
+    public static final String FUNDS_REJECTED = "FundsRejected";
+    public static final String CREDIT_REJECTED = "CreditRejected";
+
+    private TransferFailures() {
+    }
+}
+```
+
+```java title="restate › saga/Retries.java"
+package cja.msa.cr.restate.saga;
+
+import dev.restate.sdk.common.RetryPolicy;
+
+import java.time.Duration;
+
+/** Política de los pasos que todavía se pueden deshacer: tres intentos y luego se compensa. */
+final class Retries {
+
+    static final RetryPolicy LIMITED = RetryPolicy.exponential(Duration.ofSeconds(1), 2.0f).setMaxAttempts(3);
+
+    private Retries() {
+    }
+}
+```
+
+### Paso 5 · El objeto virtual por cuenta
+
+- La clave es el número de cuenta (`Restate.key()`).
+- Los handlers exclusivos de una misma cuenta se ejecutan de uno en uno: no hay locks.
+- `Restate.state()` guarda el historial de operaciones de esa cuenta.
+- `@Shared` permite leer mientras hay una escritura en curso.
+
+```java title="restate › saga/AccountObject.java"
+package cja.msa.cr.restate.saga;
+
+import cja.msa.cr.restate.contract.SagaCommand;
+import cja.msa.cr.restate.contract.SagaReply;
+import cja.msa.cr.restate.messaging.SagaReplyBus;
+import cja.msa.cr.restate.messaging.SagaReplyBus.Target;
+import dev.restate.sdk.Restate;
+import dev.restate.sdk.annotation.Handler;
+import dev.restate.sdk.annotation.Name;
+import dev.restate.sdk.annotation.Shared;
+import dev.restate.sdk.annotation.VirtualObject;
+import dev.restate.sdk.common.StateKey;
+import dev.restate.sdk.common.TerminalException;
+import dev.restate.serde.TypeTag;
+import dev.restate.serde.TypeRef;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * OBJETO VIRTUAL: uno por cuenta (la clave es el número de cuenta).
+ *
+ * <p>Restate ejecuta de UNA en UNA las invocaciones de una misma clave: dos transferencias de la misma
+ * cuenta no reservan a la vez. No hay locks en el código. Además guarda estado por cuenta.
+ */
+@VirtualObject
+@Name("Account")
+public class AccountObject {
+
+    public record Reservation(String transferId, BigDecimal amount) {
+    }
+
+    private static final StateKey<List<String>> OPERATIONS =
+            StateKey.of("operations", TypeTag.of(new TypeRef<List<String>>() {
+            }));
+
+    private final SagaReplyBus bus;
+
+    public AccountObject(SagaReplyBus bus) {
+        this.bus = bus;
+    }
+
+    /** T1: reservar. Un rechazo (sin saldo) termina la invocación: no se reintenta. */
+    @Handler
+    public void reserve(Reservation r) {
+        String account = Restate.key();
+        Restate.run("reserve-funds", Retries.LIMITED, () -> {
+            SagaReply reply = bus.call(Target.ACCOUNTS,
+                    new SagaCommand.ReserveFunds(messageId(), r.transferId(), account, r.amount()),
+                    SagaReply.FundsReserved.class, SagaReply.FundsRejected.class);
+            if (reply instanceof SagaReply.FundsRejected) {
+                throw new TerminalException(409, TransferFailures.FUNDS_REJECTED);
+            }
+        });
+        record("reserved " + r.amount() + " for " + r.transferId());
+    }
+
+    /** T3: confirmar el débito. Viene después del crédito: se reintenta hasta lograrlo. */
+    @Handler
+    public void confirm(String transferId) {
+        Restate.run("confirm-debit", () -> {
+            bus.call(Target.ACCOUNTS, new SagaCommand.ConfirmDebit(messageId(), transferId),
+                    SagaReply.DebitConfirmed.class);
+        });
+        record("confirmed " + transferId);
+    }
+
+    /** C1: liberar la reserva. Una compensación se reintenta sin límite. */
+    @Handler
+    public void release(String transferId) {
+        Restate.run("release-funds", () -> {
+            bus.call(Target.ACCOUNTS, new SagaCommand.ReleaseFunds(messageId(), transferId),
+                    SagaReply.FundsReleased.class);
+        });
+        record("released " + transferId);
+    }
+
+    /** Lectura del estado de la cuenta. {@code @Shared}: no espera a las escrituras en curso. */
+    @Shared
+    @Handler
+    public List<String> operations() {
+        return Restate.state().get(OPERATIONS).orElse(List.of());
+    }
+
+    private void record(String operation) {
+        List<String> all = new ArrayList<>(Restate.state().get(OPERATIONS).orElse(List.of()));
+        all.add(operation);
+        Restate.state().set(OPERATIONS, all);
+    }
+
+    private static String messageId() {
+        return UUID.randomUUID().toString();
+    }
+}
+```
+
+### Paso 6 · La saga
+
+- Escríbela en orden: iniciar, reservar (objeto virtual), acreditar, confirmar, cerrar.
+- La compensación de la reserva se registra cuando hay algo que liberar.
+- **Pivote:** una vez acreditado el dinero no se compensa, se reintenta hasta terminar.
+- `transfers` solo admite `CompensateTransfer` tras un crédito rechazado; en los demás casos, `FailTransfer`.
+
+```java title="restate › saga/TransferSaga.java"
+package cja.msa.cr.restate.saga;
+
+import cja.msa.cr.restate.contract.SagaCommand;
+import cja.msa.cr.restate.contract.SagaReply;
+import cja.msa.cr.restate.messaging.SagaReplyBus;
+import cja.msa.cr.restate.messaging.SagaReplyBus.Target;
+import dev.restate.sdk.Restate;
+import dev.restate.sdk.annotation.Handler;
+import dev.restate.sdk.annotation.Name;
+import dev.restate.sdk.annotation.Shared;
+import dev.restate.sdk.annotation.Workflow;
+import dev.restate.sdk.common.StateKey;
+import dev.restate.sdk.common.TerminalException;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * LA SAGA COMPLETA, EN UN SOLO MÉTODO, sobre Restate.
+ *
+ * <p>Restate llama a {@code run}. Cada {@code Restate.run} y cada llamada a otro handler quedan en el
+ * journal: si el proceso se cae, Restate vuelve a llamar y lo ya hecho no se repite.
+ *
+ * <p>REGLA: fuera de {@code Restate.run} el código debe ser determinista (nada de HTTP, Kafka, UUID o reloj).
+ */
+@Workflow
+@Name("TransferSaga")
+public class TransferSaga {
+
+    private static final StateKey<TransferState> STATE = StateKey.of("state", TransferState.class);
+
+    private final SagaReplyBus bus;
+
+    public TransferSaga(SagaReplyBus bus) {
+        this.bus = bus;
+    }
+
+    @Workflow
+    public TransferState run(TransferRequest r) {
+        TransferState state = save(TransferState.start(r));
+        AccountObject source = Restate.virtualObject(AccountObject.class, r.sourceAccount());
+        List<Runnable> compensations = new ArrayList<>();
+
+        try {
+            Restate.run("initiate-transfer", Retries.LIMITED, () -> {
+                bus.call(Target.TRANSFERS, new SagaCommand.InitiateTransfer(messageId(), r.transferId(),
+                        r.sourceAccount(), r.targetAccount(), r.amount()), SagaReply.TransferInitiated.class);
+            });
+
+            // T1: la reserva la hace el objeto virtual de la cuenta origen
+            state = save(state.with(TransferStatus.RESERVING_FUNDS));
+            try {
+                source.reserve(new AccountObject.Reservation(r.transferId(), r.amount()));
+            } catch (TerminalException e) {
+                if (!TransferFailures.FUNDS_REJECTED.equals(e.getMessage())) {
+                    // No sabemos si reservó: hay que liberar por si acaso
+                    compensations.add(() -> source.release(r.transferId()));
+                }
+                throw e;
+            }
+            compensations.add(() -> source.release(r.transferId()));                    // C1
+
+            // T2: acreditar en la red de pagos
+            state = save(state.with(TransferStatus.CREDITING));
+            Restate.run("credit-transfer", Retries.LIMITED, () -> {
+                SagaReply reply = bus.call(Target.TRANSFERS, new SagaCommand.CreditTransfer(messageId(), r.transferId()),
+                        SagaReply.TransferCredited.class, SagaReply.CreditRejected.class);
+                if (reply instanceof SagaReply.CreditRejected) {
+                    throw new TerminalException(422, TransferFailures.CREDIT_REJECTED);
+                }
+            });
+        } catch (TerminalException e) {
+            return undo(r, state, e.getMessage(), compensations);
+        }
+
+        // PIVOTE: el dinero ya llegó. Desde aquí no se compensa, se reintenta hasta terminar
+        state = save(state.with(TransferStatus.CONFIRMING_DEBIT));
+        source.confirm(r.transferId());                                                 // T3
+
+        state = save(state.with(TransferStatus.COMPLETING));
+        Restate.run("complete-transfer", () -> {
+            bus.call(Target.TRANSFERS, new SagaCommand.CompleteTransfer(messageId(), r.transferId()),
+                    SagaReply.TransferCompleted.class);
+        });
+        return save(state.with(TransferStatus.COMPLETED));
+    }
+
+    /** Consulta: lee el estado mientras la saga corre o cuando ya terminó. */
+    @Shared
+    @Handler
+    public TransferState status() {
+        return Restate.state().get(STATE)
+                .orElseThrow(() -> new TerminalException(404, "Transfer not found"));
+    }
+
+    // Deshacer: primero la reserva, después cerrar la transferencia
+    private TransferState undo(TransferRequest r, TransferState state, String reason, List<Runnable> compensations) {
+        boolean creditRejected = TransferFailures.CREDIT_REJECTED.equals(reason);
+        state = save(state.with(TransferStatus.COMPENSATING, reason));
+
+        Collections.reverse(compensations);
+        compensations.forEach(Runnable::run);
+
+        // transfers solo admite "compensar" si la red rechazó el crédito; en los demás casos se marca fallida
+        Restate.run("close-transfer", () -> {
+            if (creditRejected) {
+                bus.call(Target.TRANSFERS, new SagaCommand.CompensateTransfer(messageId(), r.transferId()),
+                        SagaReply.TransferCompensated.class);
+            } else {
+                bus.call(Target.TRANSFERS, new SagaCommand.FailTransfer(messageId(), r.transferId(), reason),
+                        SagaReply.TransferFailed.class);
+            }
+        });
+        return save(state.with(creditRejected ? TransferStatus.COMPENSATED : TransferStatus.FAILED, reason));
+    }
+
+    private static TransferState save(TransferState state) {
+        Restate.state().set(STATE, state);
+        return state;
+    }
+
+    // Solo se usa DENTRO de Restate.run
+    private static String messageId() {
+        return UUID.randomUUID().toString();
+    }
+}
+```
+
+**Para pensar:** ¿qué diferencia hay con el `Saga` de Temporal? Aquí es una lista de `Runnable` y un `catch`.
+
+## Bloque C · Exponer y registrar
+
+### Paso 7 · El endpoint
+
+- No hay worker que consulte una cola: se abre un puerto HTTP y Restate llama.
+
+```java title="restate › endpoint/RestateEndpoint.java"
+package cja.msa.cr.restate.endpoint;
+
+import cja.msa.cr.restate.messaging.SagaReplyBus;
+import cja.msa.cr.restate.saga.AccountObject;
+import cja.msa.cr.restate.saga.TransferSaga;
+import dev.restate.sdk.endpoint.Endpoint;
+import dev.restate.sdk.http.vertx.RestateHttpServer;
+import io.quarkus.runtime.StartupEvent;
+import io.vertx.core.Vertx;
+import io.vertx.core.http.HttpServer;
+import jakarta.annotation.PreDestroy;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
+import jakarta.inject.Inject;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.jboss.logging.Logger;
+
+/**
+ * Expone los handlers a Restate en un puerto propio (HTTP/2). Restate los descubre al registrar el
+ * deployment: aquí no hay colas ni workers que consulten trabajo.
+ */
+@ApplicationScoped
+public class RestateEndpoint {
+
+    private static final Logger log = Logger.getLogger(RestateEndpoint.class);
+
+    @Inject
+    SagaReplyBus bus;
+
+    @Inject
+    Vertx vertx;
+
+    @ConfigProperty(name = "restate.endpoint.port")
+    int port;
+
+    private HttpServer server;
+
+    void start(@Observes StartupEvent event) {
+        Endpoint endpoint = Endpoint.builder()
+                .bind(new TransferSaga(bus))
+                .bind(new AccountObject(bus))
+                .build();
+        server = RestateHttpServer.fromEndpoint(vertx, endpoint);
+        server.listen(port).toCompletionStage().toCompletableFuture().join();
+        log.infof("Restate endpoint listening on port %d", port);
+    }
+
+    @PreDestroy
+    void stop() {
+        if (server != null) {
+            server.close();
+        }
+    }
+}
+```
+
+Arranca y **registra** el servicio. El registro se repite cada vez que cambien los handlers:
+
+```bash
+./gradlew quarkusDev                       # en una terminal aparte
+curl -s -X POST $ADM/deployments -H "$J" \
+  -d '{"uri":"http://host.docker.internal:9080","force":true}' | jq -c '.services[] | {name, ty}'
+curl -s $R/q/health | jq -r .status
+```
+
+Esperado: `Account` (`VirtualObject`) y `TransferSaga` (`Workflow`).
+
+### Paso 8 · Lanzar una saga sin tener API
+
+El ingress de Restate ya es una API HTTP: `/{servicio}/{clave}/{handler}`.
+
+```bash
+ID=ing-$(date +%s)
+curl -s -X POST $IN/TransferSaga/$ID/run -H "$J" \
+  -d "{\"transferId\":\"$ID\",\"sourceAccount\":\"001-0001\",\"targetAccount\":\"002-1234567890\",\"amount\":10}" | jq .
+curl -s -X POST $IN/TransferSaga/$ID/status | jq .status              # la consulta
+curl -s -X POST $IN/Account/001-0001/operations | jq .                # el estado del objeto virtual
+```
+
+Repite el primer `curl` con el mismo `ID`: Restate no la ejecuta dos veces (`409`, ya fue invocada).
+
+## Bloque D · La API
+
+### Paso 9 · La API REST
+
+- Mismo contrato que el orquestador propio: `200` con el estado final o `202`.
+- El `transferId` es la clave del workflow: la idempotencia viene incluida.
+
+```java title="restate › api/TransferRequestDto.java"
+package cja.msa.cr.restate.api;
+
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+
+import java.math.BigDecimal;
+
+/** Cuerpo de {@code POST /transfers}: el mismo del orquestador propio. */
+public record TransferRequestDto(
+        @NotBlank String sourceAccount,
+        @NotBlank String targetAccount,
+        @NotNull @DecimalMin(value = "0.01") BigDecimal amount) {
+}
+```
+
+```java title="restate › api/TransferResource.java"
+package cja.msa.cr.restate.api;
+
+import cja.msa.cr.restate.saga.AccountObject;
+import cja.msa.cr.restate.saga.TransferRequest;
+import cja.msa.cr.restate.saga.TransferSaga;
+import cja.msa.cr.restate.saga.TransferState;
+import dev.restate.client.Client;
+import dev.restate.client.IngressException;
+import jakarta.validation.Valid;
+import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
+
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * El cliente de Restate: envía la saga al ingress y la consulta. No ejecuta pasos.
+ */
+@Path("/")
+@Consumes(MediaType.APPLICATION_JSON)
+@Produces(MediaType.APPLICATION_JSON)
+public class TransferResource {
+
+    private final Client restate;
+
+    public TransferResource(@ConfigProperty(name = "restate.ingress.url") String ingressUrl) {
+        this.restate = Client.connect(ingressUrl);
+    }
+
+    /** 200 con el estado final, o 202 si a los 30 s no terminó. */
+    @POST
+    @Path("transfers")
+    public Response start(@Valid TransferRequestDto dto) throws InterruptedException, ExecutionException {
+        String transferId = UUID.randomUUID().toString();
+        TransferRequest request =
+                new TransferRequest(transferId, dto.sourceAccount(), dto.targetAccount(), dto.amount());
+
+        restate.workflowHandle(TransferSaga.class, transferId).send(TransferSaga::run, request);
+        try {
+            TransferState end = restate.workflowHandle("TransferSaga", transferId, TransferState.class)
+                    .attachAsync().get(30, TimeUnit.SECONDS).response();
+            return Response.ok(end).build();
+        } catch (TimeoutException e) {
+            return Response.accepted(Map.of("transferId", transferId)).build();
+        }
+    }
+
+    @GET
+    @Path("transfers/{id}")
+    public Response get(@PathParam("id") String id) {
+        try {
+            return Response.ok(restate.workflow(TransferSaga.class, id).status()).build();
+        } catch (IngressException e) {
+            if (e.getStatusCode() != 404) {
+                throw e;
+            }
+            return Response.status(Response.Status.NOT_FOUND)
+                    .entity(Map.of("code", "SAGA_NOT_FOUND", "message", "Transfer not found")).build();
+        }
+    }
+
+    /** Las operaciones de una cuenta: el estado del objeto virtual. */
+    @GET
+    @Path("accounts/{number}/operations")
+    public List<String> operations(@PathParam("number") String number) {
+        return restate.virtualObject(AccountObject.class, number).operations();
+    }
+}
+```
+
+**Probar** (`quarkusDev` recarga solo):
+
+```bash
+curl -s localhost:8081/accounts/001-0001 | jq '{availableBalance, reservedBalance}'
+
+# Camino feliz
+curl -s -X POST $R/transfers -H "$J" \
+  -d '{"sourceAccount":"001-0001","targetAccount":"002-1234567890","amount":10}' | tee /tmp/r.json | jq .
+curl -s $R/transfers/$(jq -r .transferId /tmp/r.json) | jq .status
+
+# Crédito rechazado: COMPENSATED y reservado 0.00
+curl -s -X POST $R/transfers -H "$J" \
+  -d '{"sourceAccount":"001-0001","targetAccount":"FAIL-002-1234567890","amount":10}' | jq '{status, reason}'
+
+# Sin saldo: FAILED
+curl -s -X POST $R/transfers -H "$J" \
+  -d '{"sourceAccount":"001-0003","targetAccount":"002-1234567890","amount":500}' | jq '{status, reason}'
+
+# No existe: 404 · Cuerpo inválido: 400
+curl -s -w ' [%{http_code}]\n' $R/transfers/no-existe
+curl -s -w ' [%{http_code}]\n' -X POST $R/transfers -H "$J" -d '{"sourceAccount":"","targetAccount":"x","amount":-1}'
+
+curl -s $R/accounts/001-0001/operations | jq .
+curl -s localhost:8081/accounts/001-0001 | jq '{availableBalance, reservedBalance}'
+```
+
+## Demos para cerrar
+
+### 1. El servicio apagado no pierde la petición
+
+Detén `quarkusDev` y lanza la saga contra el ingress, sin esperar la respuesta (`/send`):
+
+```bash
+ID=demo-$(date +%s)
+curl -s -X POST $IN/TransferSaga/$ID/run/send -H "$J" \
+  -d "{\"transferId\":\"$ID\",\"sourceAccount\":\"001-0001\",\"targetAccount\":\"002-1234567890\",\"amount\":10}"
+```
+
+Responde `Accepted`. En la UI queda reintentando. Arranca `quarkusDev` y en unos segundos:
+`curl -s $R/transfers/$ID | jq .status` da `COMPLETED`.
+
+### 2. El servicio muere a mitad de un paso
+
+```bash
+ACC=$(lsof -tiTCP:8081 -sTCP:LISTEN); kill -STOP $ACC          # accounts congelado
+ID=mid-$(date +%s)
+curl -s -X POST $IN/TransferSaga/$ID/run/send -H "$J" \
+  -d "{\"transferId\":\"$ID\",\"sourceAccount\":\"001-0001\",\"targetAccount\":\"002-1234567890\",\"amount\":20}"
+curl -s $R/transfers/$ID | jq .status                          # RESERVING_FUNDS
+```
+
+Detén `quarkusDev` enseguida, ejecuta `kill -CONT $ACC` y vuelve a arrancarlo. En menos de un minuto queda
+`COMPLETED`, con reservado `0.00`.
+
+### 3. Dos transferencias de la misma cuenta
+
+```bash
+ACC=$(lsof -tiTCP:8081 -sTCP:LISTEN); kill -STOP $ACC
+for i in 1 2; do
+  curl -s -o /dev/null -X POST $R/transfers -H "$J" \
+    -d '{"sourceAccount":"001-0001","targetAccount":"002-1234567890","amount":5}' &
+done
+sleep 3
+curl -s $ADM/query -H "$J" -H 'Accept: application/json' \
+  -d "{\"query\":\"select target, status from sys_invocation where target_service_name='Account' and status <> 'completed'\"}" | jq -c '.rows[]'
+kill -CONT $ACC; wait
+```
+
+Se ve una reserva de `Account/001-0001` ejecutándose y la otra esperando su turno.
+
+## Si algo falla
+
+| Síntoma | Causa | Solución |
+|---|---|---|
+| `Address already in use` en `8085` o `9080` | Otro proceso usa el puerto | `kill $(lsof -tiTCP:8085 -sTCP:LISTEN)` |
+| El ingress responde `404 service not found` | Falta registrar | Repite el `curl` a `$ADM/deployments` |
+| El registro falla | El servicio no está arriba | Espera a que `quarkusDev` termine de arrancar |
+| `only compatible with JVM runtime version 25` | Se subió la versión del SDK | Vuelve a `2.8.0` |
+| Las sagas quedan reintentando | `accounts` o `transfers` sin el perfil `orchestration` | Arráncalos con `QUARKUS_PROFILE=orchestration` |

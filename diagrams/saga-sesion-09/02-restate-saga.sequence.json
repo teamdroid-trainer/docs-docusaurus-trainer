@@ -1,0 +1,138 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Una transferencia en Restate: el servidor llama a tus handlers",
+    "output": "static/diagrams/saga-sesion-09/02-restate-saga.sequence.html",
+    "locale": "es",
+    "quality_profile": "showcase",
+    "legend": {
+      "entries": {
+        "dashed": {
+          "label": "comando o respuesta por Kafka"
+        },
+        "emphasis": {
+          "label": "Restate llama a tu handler"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "cliente",
+      "type": "external",
+      "label": "Cliente",
+      "sublabel": "http"
+    },
+    {
+      "id": "server",
+      "type": "backend",
+      "label": "Restate Server",
+      "sublabel": ":8080"
+    },
+    {
+      "id": "app",
+      "type": "backend",
+      "label": "restate",
+      "sublabel": ":8085 · :9080"
+    },
+    {
+      "id": "servicios",
+      "type": "backend",
+      "label": "accounts · transfers",
+      "sublabel": "Kafka"
+    }
+  ],
+  "messages": [
+    {
+      "id": "m1",
+      "from": "cliente",
+      "to": "app",
+      "y": 160,
+      "label": "1 · POST /transfers"
+    },
+    {
+      "id": "m2",
+      "from": "app",
+      "to": "server",
+      "y": 206,
+      "label": "2 · TransferSaga/run",
+      "note": "clave = transferId"
+    },
+    {
+      "id": "m3",
+      "from": "server",
+      "to": "app",
+      "y": 260,
+      "label": "3 · invoca run",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m4",
+      "from": "app",
+      "to": "servicios",
+      "y": 306,
+      "label": "4 · InitiateTransfer",
+      "variant": "dashed",
+      "note": "Restate.run"
+    },
+    {
+      "id": "m5",
+      "from": "app",
+      "to": "server",
+      "y": 360,
+      "label": "5 · Account.reserve",
+      "note": "una a la vez por cuenta"
+    },
+    {
+      "id": "m6",
+      "from": "server",
+      "to": "app",
+      "y": 414,
+      "label": "6 · invoca reserve",
+      "variant": "emphasis"
+    },
+    {
+      "id": "m7",
+      "from": "app",
+      "to": "servicios",
+      "y": 460,
+      "label": "7 · ReserveFunds",
+      "variant": "dashed"
+    },
+    {
+      "id": "m8",
+      "from": "app",
+      "to": "servicios",
+      "y": 506,
+      "label": "8 · CreditTransfer",
+      "variant": "dashed",
+      "note": "pivote"
+    },
+    {
+      "id": "m9",
+      "from": "app",
+      "to": "servicios",
+      "y": 560,
+      "label": "9 · Confirm y Complete",
+      "variant": "dashed"
+    },
+    {
+      "id": "m10",
+      "from": "app",
+      "to": "cliente",
+      "y": 606,
+      "label": "10 · 200 COMPLETED",
+      "variant": "return"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "violet",
+      "title": "Journal",
+      "items": [
+        "Cada paso y cada llamada quedan anotados: al reintentar no se repiten"
+      ]
+    }
+  ]
+}

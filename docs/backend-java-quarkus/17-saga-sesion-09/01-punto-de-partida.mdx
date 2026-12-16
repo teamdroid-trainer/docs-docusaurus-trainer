@@ -1,0 +1,50 @@
+---
+id: s09-punto-de-partida
+title: "1. Punto de partida de la sesión 9"
+sidebar_label: "1. Punto de partida"
+description: "Sesión 9 del laboratorio Saga: la misma transferencia como saga durable en Restate, con un objeto virtual por cuenta y los mismos servicios de Kafka."
+---
+
+# Punto de partida de la sesión 9
+
+En las sesiones 7 y 8 Temporal reemplazó al orquestador propio. Hoy se construye
+la **misma saga** con **Restate**, para comparar dos motores de ejecución
+durable. `accounts`, `transfers` y `red-pagos` no cambian: reciben los mismos
+comandos de Kafka.
+
+<ArchifyDiagram id="saga-sesion-09/02-restate-saga.sequence" minHeight={720} />
+
+:::info Objetivo de la sesión
+`POST /transfers` en el puerto `8085` termina en `COMPLETED`, `COMPENSATED` o
+`FAILED`, y una saga interrumpida continúa al volver el servicio.
+:::
+
+## Agenda de las 2 horas
+
+| Tiempo | Bloque |
+|---|---|
+| 0:00 - 0:20 | [Conceptos](./s09-restate): el servidor llama a tu servicio, journal, objeto virtual |
+| 0:20 - 1:50 | [Live coding](./s09-live-coding-restate): 9 pasos en 4 bloques |
+| 1:50 - 2:00 | [Demos](./s09-live-coding-restate#demos-para-cerrar): caída del servicio y concurrencia |
+
+## Interfaces del laboratorio
+
+| Qué | Dirección |
+|---|---|
+| Restate UI y admin API | http://localhost:9070 |
+| Ingress de Restate | http://localhost:8080 |
+| Tu servicio: API REST | http://localhost:8085 |
+| Tu servicio: handlers (los llama Restate) | puerto `9080` |
+| Kafka UI · Jaeger | http://localhost:8091 · http://localhost:16686 |
+
+:::warning Requisito: los servicios de la sesión 5
+`accounts` y `transfers` deben estar como al final de la
+[sesión 5](../saga-sesion-05/s05-compensacion-robustez-auditoria) y arrancados
+con `QUARKUS_PROFILE=orchestration`.
+:::
+
+## Comprueba lo aprendido
+
+1. ¿Quién llama a quién en Temporal y quién en Restate?
+2. ¿Qué problema de concurrencia resuelve un objeto virtual?
+3. ¿Qué diferencia hay entre `TerminalException` y cualquier otra excepción?

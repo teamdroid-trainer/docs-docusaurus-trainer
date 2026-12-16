@@ -167,6 +167,13 @@
     "sourceSha256": "c37a0d173010799b47e912574c089dc76549a6f4e7c9e20521b3b6fbc2ec369d",
     "archify": "3.3.4"
   },
+  "saga-sesion-09/02-restate-saga.sequence": {
+    "title": "Una transferencia en Restate: el servidor llama a tus handlers",
+    "type": "sequence",
+    "src": "/diagrams/saga-sesion-09/02-restate-saga.sequence.html",
+    "sourceSha256": "8c41bd7eb0bad78b36d3a756d0adabb43d8671155f518764a0c593f7f2fff05b",
+    "archify": "3.3.4"
+  },
   "saga/01-dos-fases-2pc.sequence": {
     "title": "2PC: si el coordinador cae, las filas quedan bloqueadas",
     "type": "sequence",
